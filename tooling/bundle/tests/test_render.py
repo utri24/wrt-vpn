@@ -143,6 +143,11 @@ class Files(support.Workdir):
         self.assertNotIn("dest_port '22'", f["etc/config/firewall"])
         self.assertIn("option port '8080'", f["etc/config/reverse_ssh"])
         self.assertIn("option route 'wan'", f["etc/config/reverse_ssh"])
+        # relay port 8080 with a bare-host known_hosts (the init passes HostKeyAlias=<host>)
+        files = self.build().files
+        for kh in ("etc/ssh/utri-control/known_hosts", "etc/ssh/wrt-utri-socks/known_hosts"):
+            self.assertTrue(files[kh][0].decode().startswith("203.0.113.10 ssh-ed25519 "), kh)
+            self.assertNotIn(":8080", files[kh][0].decode())
         self.assertIn("option fw_mode 'auto'", f["etc/config/tailscale"])
         self.assertIn("option exit_node '100.64.0.1'", f["etc/config/tailscale"])
         self.assertIn("option key 'FAKE-WIFI-KEY-not-real'", f["etc/config/wireless"])

@@ -20,6 +20,7 @@ BACKOFF_BIN=/usr/local/sbin/reverse-ssh-backoff
 #              (pinned host key in /etc/ssh/utri-control/known_hosts, ed25519 only).
 #   tailscale  ssh bound to tailscale0 through reverse-ssh-backoff, to a tailnet address.
 # `option port` is the relay's sshd port (default 22, passed as -p; `wan` only).
+# HostKeyAlias=<host> makes the known_hosts lookup use the bare host for any port.
 # No default address or interface is built in. A section without `route` is
 # treated conservatively: it is a tailscale section only if it names
 # bind_interface 'tailscale0' (the behaviour of sections written before this
@@ -56,6 +57,7 @@ start_relay() {
             -o BatchMode=yes -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes \
             -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 \
             -o UserKnownHostsFile=/etc/ssh/utri-control/known_hosts \
+            -o HostKeyAlias="$host" \
             -o ConnectTimeout=10 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
             -p "$ssh_port" -R "127.0.0.1:${remote_port}:${local_host}:${local_port}" "${remote_user}@${host}"
         procd_set_param stderr 1

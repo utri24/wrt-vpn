@@ -34,6 +34,7 @@ start_service() {
         -i /etc/ssh/wrt-utri-socks/id_ed25519 \
         -o BatchMode=yes -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes \
         -o UserKnownHostsFile=/etc/ssh/wrt-utri-socks/known_hosts \
+        -o HostKeyAlias="$UTRI_HOST" \
         -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 \
         -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
         -D "$UTRI_SOCKS_BIND" "$UTRI_ROUTER_ID-socks@$UTRI_HOST"
