@@ -101,9 +101,14 @@ bundle-written file it already reads), with no address literal and no default th
 points at infrastructure: the reverse-SSH branch comes from an explicit option
 (`option route 'wan'` / `'tailscale'`), the capture exemption set is filled at start
 from the relay addresses in configuration. `check-image` asserts that no shipped
-template contains an IPv4 literal outside RFC1918, loopback and the well-known public
-resolvers. The lab preflight runs the NEW template (copied to `/tmp` on lab3 with a
-second listener port), not the init that lab3 runs today.
+file contains an address from the documentation ranges (192.0.2.0/24,
+198.51.100.0/24, 203.0.113.0/24: in this repo they only mark scrubbed infrastructure,
+so in shipped code they are a leftover used as logic) or a denylist match. Protocol and
+routing prefixes the templates need (RFC1918, 100.64.0.0/10, multicast, loopback,
+public resolvers) are untouched. Existing routers get the new `route` option from
+their bundle (or a one-line UCI migration in the bundle apply script); the old
+init's address match is not kept. The lab preflight runs the NEW template (copied to
+`/tmp` on lab3 with a second listener port), not the init that lab3 runs today.
 
 ## Inputs and pinning (`pins.env`)
 
@@ -159,17 +164,17 @@ guard that checks exactly what it changes:
 
 A. Always (idempotent image invariants, also on an upgraded router):
 - dropbear: `PasswordAuth off`, `RootPasswordAuth off` on all interfaces.
-- firewall: rule `Allow-SSH-WAN` (`src wan`, `proto tcp`, `dest_port 22`, `ACCEPT`),
-  added only if no rule with that name exists.
 - system timezone `MSK-3` / `Europe/Moscow` (fleet-wide rule).
-- WAN SSH: the guard is the effective rule, not its name: if no enabled firewall rule
-  accepts `tcp` port 22 from zone `wan`, the script adds (or re-enables and corrects)
-  `Allow-SSH-WAN`.
+- WAN SSH: the guard is the effective configuration, not a rule name: dropbear has no
+  `Interface` restriction (listens on all addresses, port 22), and an enabled firewall
+  rule accepts `tcp` dport 22 from zone `wan` with no source or family restriction;
+  otherwise the script adds `Allow-SSH-WAN` (or re-enables and corrects it).
 
-B. Setup Wi-Fi — the only setup default. Guard: the wireless config is OpenWrt's
-generated default (every `wifi-iface` has `ssid OpenWrt` and the radios are
-`disabled 1`, as `wifi config` generates on a fresh flash). If any of that differs,
-the wireless config was restored or edited and is left alone. Action: both radios
+B. Setup Wi-Fi — the only setup default. Guard: the whole wireless config equals
+OpenWrt's generated default: the script runs `wifi config` against an empty
+temporary config directory and compares the normalised `uci show` output of both,
+option by option. Any difference (SSID, key, channel, country, an extra interface)
+means it was restored or edited, and it is left alone. Action: both radios
 enabled, one AP each on `lan`, SSID and key from `image/setup-wifi.env`
 (committed: the key is public by construction, as the image is public; the bundle
 replaces it), `encryption psk2`, country `RU`. No repository secret is needed, so fork
@@ -180,8 +185,11 @@ C. Service enablement — single owner, NOT in uci-defaults. The image ships one
 service of its own, `/etc/init.d/wrt-vpn-services` (START=99, enabled at build time,
 after network and firewall). On every boot it reads `/etc/wrt-vpn/enabled-services`
 (written by the bundle, kept by sysupgrade); if the file is absent it does nothing.
-For each listed service it runs `enable` and, when the service is not running,
-`start`. So restored services start already on the first boot after a flash (the rc
+For each listed service, in ascending `START` order, it runs `enable` and, when
+the service is not running, `start`. Services whose position matters for others are
+handled on that first boot: after starting `wrt-dns` (START=18, prepares dnsmasq's
+upstream file) it restarts `dnsmasq`; after `wrt-capture` it does nothing extra (it
+waits for Xray itself). So restored services start already on the first boot after a flash (the rc
 loop of that boot was listed before any link could be created) and have their links
 for the following boots. Without the file nothing is enabled or started: the bare
 image starts no VPN, relay or Tailscale service (IM6).
@@ -191,8 +199,9 @@ startup link is suppressed at build time
 (`make image DISABLED_SERVICES="mwan3 https-dns-proxy"`; the stock https-dns-proxy
 service rewrites dnsmasq's upstreams when it starts, and the fleet DNS design uses only
 its executable).
-The build also writes `/etc/wrt-vpn/build-info` (image version, git commit, OpenWrt,
-Xray, Tailscale, controller version and sha256).
+The build also writes `/usr/lib/wrt-vpn/build-info` (image version, git commit,
+OpenWrt, Xray, Tailscale, controller version and sha256): image-owned, in the rootfs,
+outside the kept `/etc/wrt-vpn/`.
 
 ## Keep list (`/etc/sysupgrade.conf`)
 
@@ -238,10 +247,13 @@ Xray, Tailscale, controller version and sha256).
    no secrets, run the generic checks only and say so in the log. In CI the scanner
    reports only the file path and the index of the matching pattern, never the
    matched text or the pattern, so a failed public log cannot leak the identifier.
-5. Start all four binaries (`xray version`, `tailscale version`,
+5. Smoke test only: start all four binaries (`xray version`, `tailscale version`,
    `tailscaled --version`, `wrt-priority2 version`) under `qemu-mipsel-static -cpu 24Kc`,
-   a MIPS32 CPU without an FPU, so a hard-float binary fails. The run on lab2/lab3
-   hardware before the first release remains the real gate.
+   a MIPS32 CPU without an FPU, so a hard-float binary fails at its first FP
+   instruction. Hardware gate before the FIRST release tag: the untagged CI artifact's
+   four binaries run from `/tmp` on lab2 or lab3 (version commands, plus a 60 s
+   `tailscaled --tun=userspace-networking --state=mem:` start), and their sha256 is
+   recorded; only then is the `img-*` tag pushed.
 
 Acceptance on lab3 (free lab router, Huawei E3372 attached, remote: no on-site help),
 after the release:
@@ -262,15 +274,15 @@ Remote flashes therefore always pass a restore archive:
 key and known_hosts, and `/etc/wrt-vpn/enabled-services` containing only
 `reverse_ssh`. No wireless config, so the setup Wi-Fi applies.
 
-Preflash check: the archive's reverse-SSH relay entry uses the WAN-default branch
-(public relay port), not the tailscale0 branch, and a test run of the same config on
-the running lab3 (`/etc/init.d/reverse_ssh` against a second listener, or a dry run)
-shows the relay accepts its key. The uplink and branch used for recovery are recorded.
+Preflash check (mandatory): the NEW `reverse_ssh` template from the release, run from
+`/tmp` on the running lab3 with the archive's exact UCI config (`option route 'wan'`),
+key and known_hosts, against a second listener port on the relay, establishes a
+session. The uplink and branch used for recovery are recorded.
 
 1. Download from the public release on the router, sha256 matches, `sysupgrade -T` passes.
 2. Flash with `sysupgrade -n -f`. Expected:
-   - relay (reverse SSH) and WAN-side SSH: login with the operator key works; a
-     password login is refused (`ssh -o PubkeyAuthentication=no` fails);
+   - relay (reverse SSH) and WAN-side SSH: login with the operator key works;
+     `ssh -v` shows the server offers only `publickey`;
    - LuCI through an SSH tunnel to the router's own LAN address
      (`ssh -L 8080:192.168.1.1:80`); `wifi status` / `iwinfo` show both radios up with
      the setup SSID (nobody on site to join it);
