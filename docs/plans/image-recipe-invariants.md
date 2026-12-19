@@ -14,7 +14,11 @@
 - IM6 First boot without a bundle starts no VPN, relay or Tailscale service, and makes
   no outbound connection to fleet infrastructure.
 - IM7 SSH from WAN is open but key-only from the first boot; password authentication
-  is never accepted on any interface.
+  is never accepted on any interface. Scope: the bare image and configurations restored
+  from this project's bundle or management archive. A foreign restored configuration
+  (for example an any-zone reject rule, a dropbear `DirectInterface` or `enable 0`
+  section) is the restorer's responsibility; the defaults script does not try to
+  out-guess it.
 - IM10 A restored configuration is never overwritten with setup defaults. The only
   setup default is the setup Wi-Fi; it is applied only when the wireless configuration
   equals OpenWrt's generated default (stock SSID, radios disabled), whether that file

@@ -10,6 +10,10 @@ on:
   pull_request:
     paths:
       - 'image/**'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'Makefile'
       - 'tooling/templates/xray/**'
       - 'tooling/templates/tailscale-control-proxy/**'
       - 'tooling/templates/wrt-priority-v2/**'

@@ -162,6 +162,11 @@ OpenWrt runs `uci-defaults` scripts on the first boot of every new image, also a
 a sysupgrade that restored configuration. The script has three parts, each with a
 guard that checks exactly what it changes:
 
+Scope of part A (IM7): the bare image and configurations restored from our bundle or
+management archive, which never contain any-zone reject rules for port 22 or dropbear
+`DirectInterface`/`enable 0` sections. Foreign restored configurations are the
+restorer's responsibility.
+
 A. Always (idempotent image invariants, also on an upgraded router):
 - dropbear: `PasswordAuth off`, `RootPasswordAuth off` on all interfaces.
 - system timezone `MSK-3` / `Europe/Moscow` (fleet-wide rule).
