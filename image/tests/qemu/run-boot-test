@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Real-boot test of the image userland under qemu (see README.md in this directory).
+#   image/tests/qemu/run-boot-test [--out DIR] [--work DIR] [--skip-build | --build-only]
+# Builds the malta/le boot-test image with the production overlay and package list
+# (image/build-image --target malta), then boots it with qemu-system-mipsel and runs
+# boot-test. Needs what build-image needs (x86_64 Linux, docker for the controller, the
+# ImageBuilder prerequisites) plus qemu-system-mips, python3 and openssl.
+# Environment: CONTROLLER_BIN as for build-image (development only).
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+out="$repo/image/out-malta"
+work="$repo/image/build-malta"
+skip_build=0
+build_only=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--out) out=$2; shift 2 ;;
+	--work) work=$2; shift 2 ;;
+	--skip-build) skip_build=1; shift ;;
+	--build-only) build_only=1; shift ;;
+	*) echo "run-boot-test: unknown argument $1" >&2; exit 2 ;;
+	esac
+done
+[ "$build_only" = 1 ] || command -v qemu-system-mipsel >/dev/null || { echo "run-boot-test: qemu-system-mipsel not found" >&2; exit 1; }
+mkdir -p "$out" "$work"
+out=$(cd "$out" && pwd); work=$(cd "$work" && pwd)
+
+if [ "$skip_build" = 0 ]; then
+	fx=$(mktemp -d); trap 'rm -rf "$fx"' EXIT
+	# fixtures: the golden bundle (all fake secrets, built by the real builder) and a
+	# second bundle for another router. The root password is a known test password so
+	# that the serial console can log in after the restore.
+	export BOOT_TEST_ROOT_PASSWORD=boot-test-pw
+	python3 "$repo/tooling/bundle/testdata/make-secrets" "$fx/secrets"
+	openssl passwd -6 -salt boottest "$BOOT_TEST_ROOT_PASSWORD" > "$fx/secrets/root-password-hash"
+	chmod 600 "$fx/secrets/root-password-hash"
+	mkdir "$fx/files"
+	python3 "$repo/tooling/bundle/wrt-bundle" build --spec "$repo/tooling/bundle/testdata/spec.json" \
+		--secrets-dir "$fx/secrets" --out "$fx/files/golden.tgz" >/dev/null
+	python3 "$repo/tooling/bundle/wrt-bundle" build --spec "$repo/tooling/bundle/testdata/spec-minimal.json" \
+		--secrets-dir "$fx/secrets" --out "$fx/files/second.tgz" >/dev/null
+	cp "$here/guest.sh" "$fx/files/guest.sh"
+	"$repo/image/build-image" --target malta --work "$work" --out "$out" --test-files "$fx/files"
+	rm -rf "$fx"; trap - EXIT
+fi
+
+[ "$build_only" = 0 ] || exit 0
+
+# the image is rewritten by the guest: boot a copy
+cp "$out/malta-rootfs.img" "$work/boot-rootfs.img"
+set +e
+BOOT_TEST_ROOT_PASSWORD=${BOOT_TEST_ROOT_PASSWORD:-boot-test-pw} \
+	python3 "$here/boot-test" --kernel "$out/malta-vmlinux.elf" --rootfs "$work/boot-rootfs.img" --log "$out/boot-transcript.txt"
+rc=$?
+set -e
+rm -f "$work/boot-rootfs.img"
+exit $rc
