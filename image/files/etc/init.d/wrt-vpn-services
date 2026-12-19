@@ -129,7 +129,12 @@ tailscale_loop() {
             flags=$(_ts_flags)
             # shellcheck disable=SC2086
             set -- $flags
-            if [ "$st" = Running ]; then
+            if [ "$st" = Running ] && ! uci -q get tailscale.prefs >/dev/null; then
+                # No bundle preferences on this router: leave Tailscale's own prefs alone.
+                # (`tailscale set --exit-node=` with an empty value would clear the exit node.)
+                _log "tailscale: no prefs section, preferences left unchanged"
+                break
+            elif [ "$st" = Running ]; then
                 if "$TS_BIN" set "$@"; then
                     _log "tailscale: preferences applied"
                     if [ -f "$TS_AUTHKEY" ]; then rm -f "$TS_AUTHKEY"; _log "tailscale: enrolled, key file removed"; fi

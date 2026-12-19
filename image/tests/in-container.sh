@@ -235,6 +235,10 @@ grep -q '^set ' /tmp/ts.calls && ! grep -q '^up' /tmp/ts.calls && ok "tailscale:
 echo NeedsLogin > /tmp/ts.state
 PATH=/tmp/fakebin:$PATH tsloop
 ! grep -q '^up' /tmp/ts.calls && ! grep -q '^set' /tmp/ts.calls && ok "tailscale: needs login without a key: nothing run" || fail "tailscale acted without a key"
+echo Running > /tmp/ts.state
+printf 'config settings settings\n\toption port 41641\n' > /etc/config/tailscale
+PATH=/tmp/fakebin:$PATH tsloop
+! grep -q '^set' /tmp/ts.calls 2>/dev/null && ok "tailscale: no prefs section (router without bundle prefs): tailscale set is not run, exit node kept" || fail "tailscale set ran without a prefs section: $(tr '\n' '|' < /tmp/ts.calls)"
 unset WRT_TS_LOOP_INTERVAL WRT_TS_LOOP_TRIES
 rm -f /usr/sbin/tailscale /tmp/ts.* /tmp/fakebin/netstat /etc/config/tailscale
 
