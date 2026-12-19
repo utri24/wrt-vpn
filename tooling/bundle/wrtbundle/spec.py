@@ -22,7 +22,7 @@ DEPENDS = {
 REQUIRED = ["reverse_ssh"]
 # service -> spec section it cannot run without
 NEEDS_SECTION = {
-    "xray": "hub", "wrt-priority2": "hub", "wrt-capture": "hub", "wrt-dns-vpn-endpoint": "hub",
+    "xray": "hub", "wrt-priority2": "hub", "wrt-dns-vpn-endpoint": "hub", "wrt-capture": "capture",
     "tailscale": "tailscale", "xray-ts": "tailscale", "wrt-ts-exit": "tailscale",
     "utri-socks": "relay.socks", "wrt-dns": "dns",
 }
@@ -60,49 +60,47 @@ def has_section(spec, name):
     return True
 
 
-def derive_services(spec):
-    """The default enabled-services list from the sections present."""
-    want = {"reverse_ssh"}
-    if "hub" in spec:
-        want |= {"xray", "wrt-priority2", "wrt-capture", "wrt-dns-vpn-endpoint"}
-    if "tailscale" in spec:
-        want |= {"tailscale", "xray-ts"}
-        if "exit_node" in spec["tailscale"]:
-            want.add("wrt-ts-exit")
-    if "dns" in spec:
-        want.add("wrt-dns")
-    # SOCKS owner: with wrt-priority2 the controller starts ssh -D on demand and
-    # utri-socks stays disabled; without it relay.socks implies the utri-socks service.
-    if "socks" in spec["relay"] and "wrt-priority2" not in want:
-        want.add("utri-socks")
-    return want
+# The one table: spec section -> services it needs enabled. enabled-services is always
+# derived from it; there is no way to list services by hand.
+SECTION_SERVICES = [
+    ("relay", ["reverse_ssh"]),
+    ("hub", ["xray", "wrt-priority2", "wrt-dns-vpn-endpoint"]),
+    ("tailscale", ["tailscale", "xray-ts"]),
+    ("tailscale.exit_node", ["wrt-ts-exit"]),
+    ("capture", ["wrt-capture"]),
+    ("dns", ["wrt-dns"]),
+]
 
 
 def services(spec):
-    """The final, ordered enabled-services list; raises on dependency problems (B6)."""
-    if "services" in spec:
-        want = set(spec["services"])
-        if len(want) != len(spec["services"]):
-            raise BundleError("spec.services: duplicate entries")
-    else:
-        want = derive_services(spec)
+    """The ordered enabled-services list derived from the sections present.
+
+    SOCKS owner: with wrt-priority2 (a hub) the controller starts ssh -D on demand and
+    utri-socks stays disabled; without a hub, relay.socks implies the utri-socks service.
+    The result is verified against the dependency table (a derivation bug raises)."""
+    want = set()
+    for section, names in SECTION_SERVICES:
+        if has_section(spec, section):
+            want |= set(names)
+    if has_section(spec, "relay.socks") and "wrt-priority2" not in want:
+        want.add("utri-socks")
+    verify(want, spec)
+    return [s for s in ORDER if s in want]
+
+
+def verify(want, spec):
     for r in REQUIRED:
         if r not in want:
-            raise BundleError("spec.services: %s is always required (management path)" % r)
+            raise BundleError("internal: %s is always required (management path)" % r)
     for svc in sorted(want):
         for dep in DEPENDS.get(svc, []):
             if dep not in want:
-                raise BundleError("spec.services: %s needs %s" % (svc, dep))
+                raise BundleError("internal: %s needs %s" % (svc, dep))
         sect = NEEDS_SECTION.get(svc)
         if sect and not has_section(spec, sect):
-            raise BundleError("spec.services: %s needs the spec section %s" % (svc, sect))
-    if "dns" in spec and "wrt-dns" not in want:
-        raise BundleError("spec.services: the dns section renders dnsmasq for wrt-dns, so wrt-dns is required")
+            raise BundleError("internal: %s needs the spec section %s" % (svc, sect))
     if "utri-socks" in want and "wrt-priority2" in want:
-        raise BundleError("spec.services: utri-socks conflicts with wrt-priority2 (the controller owns the SOCKS session)")
-    if "socks" in spec["relay"] and not ({"utri-socks", "wrt-priority2"} & want):
-        raise BundleError("spec.services: relay.socks needs wrt-priority2 (controller) or utri-socks as its owner")
-    return [s for s in ORDER if s in want]
+        raise BundleError("internal: utri-socks conflicts with wrt-priority2")
 
 
 def check_semantics(spec):
@@ -114,6 +112,12 @@ def check_semantics(spec):
         errs.append("tailscale.auth_key_file: only used with identity fresh")
     if "tailscale" in spec and "hub" not in spec:
         errs.append("tailscale: needs the hub section (xray-ts forwards to the main Xray)")
+    if "tailscale" in spec and "hub" in spec and "ts_nano_uuid_file" not in spec["hub"]:
+        errs.append("hub.ts_nano_uuid_file: required when tailscale is configured (ts-nano path)")
+    if "capture" in spec and "hub" not in spec:
+        errs.append("capture: needs the hub section (wrt-capture sends traffic to Xray)")
+    if "paths" in spec and "hub" not in spec:
+        errs.append("paths: needs the hub section")
     wan = spec.get("wan", {"proto": "dhcp"})
     if wan["proto"] == "pppoe":
         for k in ("pppoe_username_file", "pppoe_password_file"):
@@ -162,7 +166,9 @@ def check_semantics(spec):
             errs.append("hub.xhttp.path: required when enabled")
     if errs:
         raise BundleError("spec is invalid:\n" + "\n".join("  " + e for e in errs))
-    services(spec)  # dependency table, B6
+    services(spec)  # derived list against the dependency table (B6)
+    if "hub" in spec:
+        path_order(spec)  # raises when paths.order names a path the sections cannot provide
 
 
 def available_tags(spec):
@@ -170,7 +176,9 @@ def available_tags(spec):
     if "exit_node" in spec.get("tailscale", {}):
         tags.append("ts-exit")
     if "hub" in spec:
-        tags += ["proxy-welcome", "ts-nano"]
+        tags.append("proxy-welcome")
+        if "tailscale" in spec:
+            tags.append("ts-nano")
     if "socks" in spec["relay"]:
         tags.append("utri-ssh")
     return tags
@@ -183,11 +191,11 @@ def path_order(spec):
         order = [t for t in ["ts-exit", "proxy-welcome", "ts-nano", "utri-ssh"] if t in avail]
     for t in order:
         if t not in avail:
-            raise BundleError("paths.order: %s is not available with this spec" % t)
+            raise BundleError("paths.order: %s is not available (its section is not configured)" % t)
     if len(set(order)) != len(order):
         raise BundleError("paths.order: duplicate tag")
     if not order:
-        raise BundleError("paths.order: no path available")
+        raise BundleError("paths.order: no path available (configure hub or relay.socks)")
     return order
 
 

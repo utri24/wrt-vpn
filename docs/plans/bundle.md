@@ -180,7 +180,7 @@ counter the operator bumps), not the clock, so builds are deterministic (B7).
    `bundle-info`; refuse if `router` differs from `/etc/wrt-vpn/bundle-info`'s router
    (unless `--force-router`: first bundle on a router in setup state), or if the image
    (`/usr/lib/wrt-vpn/build-info`) is older than `image_min`.
-   Everything after validation runs detached (`setsid`, log in `/tmp/wrt-bundle-apply.log`
+   Everything after validation runs detached (`setsid`, log in `/tmp/wrt-bundle-apply.<pid>.log`
    and syslog), so a dropped operator session cannot interrupt the transaction.
 2. All of apply, `--confirm`, `--rollback` and the confirm timer take one lock
    (`/var/lock/wrt-bundle.lock`), so they never interleave. Back up the current versions of every member path, of every file listed in
@@ -308,4 +308,19 @@ contracts of other routers), relay port from inventory, tailscaled port 41651 wi
   any change (apply) or keeps the journal for boot recovery.
 - Not covered: a real boot of the image (qemu); the container test replays the native restore
   path (plain extract, then `wrt-vpn-early` and `wrt-vpn-services` with stub inits).
+
+### Round 2 simplification (supersedes the explicit-list rules above)
+
+- The spec key `services` is removed. `enabled-services` is derived from the sections by one
+  table (`wrtbundle/spec.py: SECTION_SERVICES`), so the list can never contradict the rendered
+  config; the dependency table is only a self-check of the derivation. `capture` is now a
+  section (it enables `wrt-capture`); `ts-exit`/`ts-nano` paths need `tailscale`.
+- Tailscale enrolment is mandatory when `tailscale` is configured: `identity keep` needs the
+  carry-over with `tailscaled.state` (so a re-apply carries the state again), `identity fresh`
+  needs `auth_key_file`.
+- `camera-wan-only` adds its IP to the capture exclusion list.
+- Apply: status, log and staging are per request (`/tmp/wrt-bundle-apply.<pid>.*`); a lock
+  refusal reports "busy, nothing changed" and only ever removes its own staging directory.
+- The builder writes through an `O_EXCL` mode-600 temporary file and renames; no overwrite
+  without `--force`.
 

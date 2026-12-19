@@ -216,27 +216,50 @@ class SocksOwner(support.Workdir):
         self.assertIn("UTRI_PORT=8080\n", conf)
         self.assertEqual(files["etc/wrt-vpn/enabled-services"][0], b"reverse_ssh\nutri-socks\n")
 
-    def test_explicit_lists_are_checked(self):
-        from wrtbundle.spec import services
-        g = support.golden_spec()
-        with self.assertRaises(BundleError) as cm:
-            services(mutated(g, ("services", ["reverse_ssh", "xray", "wrt-priority2", "utri-socks", "wrt-dns"])))
-        self.assertIn("conflicts with wrt-priority2", str(cm.exception))
-        with self.assertRaises(BundleError) as cm:
-            services(mutated(g, ("services", ["reverse_ssh", "xray", "wrt-dns", "xray-ts", "tailscale"])))
-        self.assertIn("relay.socks needs", str(cm.exception))
+
+class DnsAndCapture(support.Workdir):
+    def test_dns_section_enables_wrt_dns_and_dnsmasq_file_together(self):
+        files = self.build().files
+        self.assertIn("wrt-dns", files["etc/wrt-vpn/enabled-services"][0].decode().split())
+        self.assertIn("serversfile", files["etc/config/dhcp"][0].decode())
+        no_dns = self.build(mutated(support.golden_spec(), ("dns", DELETE))).files
+        self.assertNotIn("wrt-dns", no_dns["etc/wrt-vpn/enabled-services"][0].decode().split())
+        self.assertNotIn("serversfile", no_dns["etc/config/dhcp"][0].decode())
+        self.assertNotIn("etc/wrt-dns.json", no_dns)
+
+    def test_capture_section_drives_wrt_capture(self):
+        files = self.build(mutated(support.golden_spec(), ("capture", DELETE))).files
+        self.assertNotIn("etc/wrt-capture.conf", files)
+        self.assertNotIn("wrt-capture", files["etc/wrt-vpn/enabled-services"][0].decode().split())
+
+    def test_camera_ip_is_excluded_from_capture(self):
+        s = mutated(support.golden_spec(), ("capture.src_exclude_v4", ["192.168.77.152"]), ("extra_nft.1.ip", "192.168.77.190"))
+        conf = self.build(s).files["etc/wrt-capture.conf"][0].decode()
+        self.assertIn('SRC_EXCLUDE_V4="192.168.77.152 192.168.77.190"', conf)
+        # already listed: not duplicated
+        conf = self.build().files["etc/wrt-capture.conf"][0].decode()
+        self.assertEqual(conf.count("192.168.77.181"), 1)
 
 
-class DnsDependency(support.Workdir):
-    def test_dns_section_requires_wrt_dns(self):
-        from wrtbundle.spec import services
-        s = mutated(support.golden_spec(), ("services", ["reverse_ssh", "xray", "xray-ts", "tailscale", "wrt-ts-exit", "wrt-priority2", "wrt-capture", "wrt-dns-vpn-endpoint"]))
+class TailscaleEnrolment(support.Workdir):
+    def test_keep_needs_the_state_in_the_carry_over(self):
+        s = mutated(support.golden_spec(), ("identity", "keep"), ("tailscale.auth_key_file", DELETE))
         with self.assertRaises(BundleError) as cm:
-            services(s)
-        self.assertIn("wrt-dns is required", str(cm.exception))
-        rc, out, err = self.cli_build(s)
-        self.assertEqual(rc, 1)
-        self.assertIn("wrt-dns is required", err)
+            self.build(s)
+        self.assertIn("identity keep needs --carry-over", str(cm.exception))
+        with self.assertRaises(BundleError):
+            self.build(s, carry_over={"etc/dropbear/dropbear_ed25519_host_key": b"x"})
+        files = self.build(s, carry_over={"etc/tailscale/tailscaled.state": b"S\n"}).files
+        self.assertIn("etc/tailscale/tailscaled.state", files)
+
+    def test_fresh_needs_an_auth_key(self):
+        from wrtbundle.spec import check_semantics
+        with self.assertRaises(BundleError):
+            check_semantics(mutated(support.golden_spec(), ("tailscale.auth_key_file", DELETE)))
+
+    def test_no_tailscale_section_needs_no_enrolment(self):
+        s = mutated(support.golden_spec(), ("tailscale", DELETE), ("identity", "keep"))
+        self.build(s)
 
 
 class PlaceholderSecrets(support.Workdir):

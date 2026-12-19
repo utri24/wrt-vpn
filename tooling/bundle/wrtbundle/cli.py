@@ -33,6 +33,39 @@ def _read_carry_over(path):
     return files
 
 
+def _tmp_for(target):
+    """An exclusively created (O_EXCL), mode 600 temporary file next to `target`."""
+    d, base = os.path.split(os.path.abspath(target))
+    for i in range(100):
+        tmp = os.path.join(d, ".%s.%d.%d.tmp" % (base, os.getpid(), i))
+        try:
+            return tmp, os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+    raise BundleError("cannot create a temporary output file")
+
+
+def _check_target(target, force):
+    if os.path.lexists(target) and not force:
+        raise BundleError("output exists: %s (use --force to replace it)" % os.path.basename(target))
+
+
+def _write_atomic(target, data, force):
+    """Write `data` to `target` without any window of wider permissions or a partial file."""
+    _check_target(target, force)
+    tmp, fd = _tmp_for(target)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.rename(tmp, target)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
 def cmd_build(args):
     spec = load_spec(args.spec)
     carry = _read_carry_over(args.carry_over) if args.carry_over else None
@@ -41,10 +74,7 @@ def cmd_build(args):
     target = args.out
     if os.path.isdir(target):
         target = os.path.join(target, "bundle-%s-%s-%s.tar.gz" % (spec["router"]["id"], spec["image"], spec["serial"]))
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    os.chmod(target, 0o600)
+    _write_atomic(target, data, args.force)
     print("bundle: %s" % os.path.basename(target))
     for n in names:
         print("  %04o %6d  %s" % (members[n][1], len(members[n][0]), n))
@@ -77,34 +107,37 @@ def cmd_collect(args):
     # the glob is expanded by the router's shell; names are fixed here
     remote = "cd / && tar -czf - etc/tailscale $(ls etc/dropbear/dropbear_*_host_key 2>/dev/null)"
     cmd = ["ssh", "-o", "BatchMode=yes", args.router, remote]
-    fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    _check_target(args.out, args.force)
+    tmp, fd = _tmp_for(args.out)
     try:
-        with os.fdopen(fd, "wb") as f:
-            res = subprocess.run(cmd, stdout=f, stderr=subprocess.PIPE)
-    except OSError:
-        raise BundleError("ssh could not be started")
-    if res.returncode != 0:
-        os.unlink(args.out)
-        raise BundleError("collecting identity over ssh failed (exit %d)" % res.returncode)
-    os.chmod(args.out, 0o600)
-    # keep only identity files (directory entries of the tar are dropped)
-    files = {}
-    with tarfile.open(args.out, "r:gz") as tf:
-        for ti in tf:
-            if ti.isreg() and paths.is_identity(ti.name):
-                files[ti.name] = tf.extractfile(ti).read()
-    if not files:
-        os.unlink(args.out)
-        raise BundleError("the router returned no identity files")
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as tf:
-        for n in sorted(files):
-            ti = tarfile.TarInfo(n)
-            ti.size, ti.mode, ti.uid, ti.gid = len(files[n]), 0o600, 0, 0
-            tf.addfile(ti, io.BytesIO(files[n]))
-    with open(args.out, "wb") as f:
-        f.write(buf.getvalue())
-    os.chmod(args.out, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                res = subprocess.run(cmd, stdout=f, stderr=subprocess.PIPE)
+        except OSError:
+            raise BundleError("ssh could not be started")
+        if res.returncode != 0:
+            raise BundleError("collecting identity over ssh failed (exit %d)" % res.returncode)
+        # keep only identity files (directory entries of the tar are dropped)
+        files = {}
+        try:
+            with tarfile.open(tmp, "r:gz") as tf:
+                for ti in tf:
+                    if ti.isreg() and paths.is_identity(ti.name):
+                        files[ti.name] = tf.extractfile(ti).read()
+        except (OSError, tarfile.TarError, EOFError):
+            raise BundleError("the router returned an unreadable archive")
+        if not files:
+            raise BundleError("the router returned no identity files")
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as tf:
+            for n in sorted(files):
+                ti = tarfile.TarInfo(n)
+                ti.size, ti.mode, ti.uid, ti.gid = len(files[n]), 0o600, 0, 0
+                tf.addfile(ti, io.BytesIO(files[n]))
+        _write_atomic(args.out, buf.getvalue(), args.force)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
     print("identity: %d files collected" % len(files))
     for n in sorted(files):
         print("  " + n)
@@ -119,6 +152,7 @@ def main(argv):
     b.add_argument("--secrets-dir", required=True)
     b.add_argument("--carry-over", help="identity archive from collect-identity (identity keep)")
     b.add_argument("--out", required=True, help="file, or a directory (the name is derived)")
+    b.add_argument("--force", action="store_true", help="replace an existing output file")
     b.set_defaults(fn=cmd_build)
     c = sub.add_parser("check", help="check a bundle archive; never prints contents")
     c.add_argument("bundle")
@@ -126,6 +160,7 @@ def main(argv):
     i = sub.add_parser("collect-identity", help="copy host keys and /etc/tailscale off a running router (ssh)")
     i.add_argument("router", help="ssh host alias of the router")
     i.add_argument("--out", required=True)
+    i.add_argument("--force", action="store_true", help="replace an existing output file")
     i.set_defaults(fn=cmd_collect)
     args = ap.parse_args(argv)
     try:

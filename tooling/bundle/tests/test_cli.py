@@ -42,7 +42,7 @@ class Build(support.Workdir):
         # spec errors, unknown key, bad regex, dependency
         cases.append(("unknown", mutated(support.golden_spec(), ("hub.rogue", "x"))))
         cases.append(("regex", mutated(support.golden_spec(), ("hub.sni", "NOT A DOMAIN"))))
-        cases.append(("deps", mutated(support.golden_spec(), ("services", ["reverse_ssh", "tailscale"]))))
+        cases.append(("deps", mutated(support.golden_spec(), ("hub", DELETE))))
         for name, spec in cases:
             with self.subTest(name):
                 rc, out, err = self.cli_build(spec, "f-%s.tgz" % name)
@@ -60,6 +60,27 @@ class Build(support.Workdir):
         rc, out, err = self.cli_build(support.golden_spec(), out=".")
         self.assertEqual(rc, 0, err)
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "bundle-lab1-img-0.1.3-2026-12-19.1.tar.gz")))
+
+    def test_output_is_private_atomic_and_not_overwritten_without_force(self):
+        rc, out, err = self.cli_build(support.golden_spec())
+        self.assertEqual(rc, 0, err)
+        target = os.path.join(self.tmp, "out.tgz")
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
+        self.assertEqual([n for n in os.listdir(self.tmp) if n.endswith(".tmp")], [])
+        with open(target, "rb") as f:
+            first = f.read()
+        rc, out, err = self.cli_build(mutated(support.golden_spec(), ("serial", "2026-12-19.9")))
+        self.assertEqual(rc, 1)
+        self.assertIn("use --force", err)
+        with open(target, "rb") as f:
+            self.assertEqual(f.read(), first)
+        sp = self.write_spec(mutated(support.golden_spec(), ("serial", "2026-12-19.9")), "s2.json")
+        rc, out, err = self.cli("build", "--spec", sp, "--secrets-dir", self.secrets, "--out", target, "--force")
+        self.assertEqual(rc, 0, err)
+        with open(target, "rb") as f:
+            self.assertNotEqual(f.read(), first)
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
+        self.assertEqual([n for n in os.listdir(self.tmp) if n.endswith(".tmp")], [])
 
     def test_bad_spec_file(self):
         p = os.path.join(self.tmp, "bad.json")
@@ -150,6 +171,20 @@ class CollectIdentity(support.Workdir):
         self.assertEqual(rc, 1)
         self.assertFalse(os.path.exists(out))
         self.assertNotIn("secret-ish", so + se)
+
+    def test_existing_output_needs_force_and_failure_leaves_no_temp(self):
+        bindir = self.fake_ssh("exit 255\n")
+        out = os.path.join(self.tmp, "id.tgz")
+        with open(out, "w") as f:
+            f.write("old")
+        rc, so, se = self.run_cli(bindir, "collect-identity", "lab1", "--out", out)
+        self.assertEqual(rc, 1)
+        self.assertIn("use --force", se)
+        rc, so, se = self.run_cli(bindir, "collect-identity", "lab1", "--out", out, "--force")
+        self.assertEqual(rc, 1)
+        with open(out) as f:
+            self.assertEqual(f.read(), "old")
+        self.assertEqual([n for n in os.listdir(self.tmp) if n.endswith(".tmp")], [])
 
     def test_router_name_is_validated(self):
         rc, so, se = self.cli("collect-identity", "lab1; reboot", "--out", os.path.join(self.tmp, "x"))

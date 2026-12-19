@@ -225,10 +225,6 @@ def xray_config(spec, sec, welcome_address):
     cfg = _json("xray-client.json")
     order = path_order(spec)
     vision_id = sec.read("hub.vision_uuid_file", hub["vision_uuid_file"], "uuid")
-    nano_id = sec.read("hub.ts_nano_uuid_file", hub["ts_nano_uuid_file"], "uuid")
-    nano_enc = "none"
-    if "ts_nano_encryption_file" in hub:
-        nano_enc = sec.read("hub.ts_nano_encryption_file", hub["ts_nano_encryption_file"], "encryption")
     reality = {"serverName": hub["sni"], "fingerprint": "chrome", "publicKey": hub["public_key"],
                "shortId": hub["short_id"]}
     outbounds = {
@@ -236,11 +232,16 @@ def xray_config(spec, sec, welcome_address):
                           "settings": {"address": welcome_address, "port": hub.get("vision_port", 443), "id": vision_id,
                                        "flow": "xtls-rprx-vision", "encryption": "none"},
                           "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": copy.deepcopy(reality)}},
-        "ts-nano": {"tag": "ts-nano", "protocol": "vless",
-                    "settings": {"address": hub["tailnet_ipv4"], "port": hub.get("ts_nano_port", 15443), "id": nano_id,
-                                 "encryption": nano_enc}},
         "ts-exit": {"tag": "ts-exit", "protocol": "freedom", "streamSettings": {"sockopt": {"mark": TS_EXIT_MARK}}},
     }
+    if "ts-nano" in order:
+        nano_enc = "none"
+        if "ts_nano_encryption_file" in hub:
+            nano_enc = sec.read("hub.ts_nano_encryption_file", hub["ts_nano_encryption_file"], "encryption")
+        outbounds["ts-nano"] = {
+            "tag": "ts-nano", "protocol": "vless",
+            "settings": {"address": hub["tailnet_ipv4"], "port": hub.get("ts_nano_port", 15443),
+                         "id": sec.read("hub.ts_nano_uuid_file", hub["ts_nano_uuid_file"], "uuid"), "encryption": nano_enc}}
     if "socks" in spec["relay"]:
         outbounds["utri-ssh"] = {"tag": "utri-ssh", "protocol": "socks",
                                  "settings": {"address": "127.0.0.1", "port": spec["relay"]["socks"].get("local_port", 1088)}}
@@ -343,6 +344,9 @@ def build_members(spec, secrets_dir, carry_over=None):
     svc = services(spec)
     rel = spec["relay"]
     ident = spec.get("identity", "keep")
+    if "tailscale" in spec and ident == "keep" and "etc/tailscale/tailscaled.state" not in (carry_over or {}):
+        raise BundleError("tailscale: identity keep needs --carry-over with etc/tailscale/tailscaled.state "
+                          "(or identity fresh with tailscale.auth_key_file)")
     if carry_over and ident != "keep":
         raise BundleError("--carry-over: only valid with identity keep")
 
@@ -385,10 +389,15 @@ def build_members(spec, secrets_dir, carry_over=None):
         out.add("etc/wrt-endpoint/target", _read("conf", "wrt-endpoint-target"))
         out.add("etc/wrt-endpoint/address", hub["ipv4"] + "\n")
         out.add("etc/wrt-priority.json", dump_json(priority_config(spec)))
-        cap = spec.get("capture", {})
+    if "capture" in spec:
+        cap = spec["capture"]
+        excl = list(cap.get("src_exclude_v4", []))
+        # a camera pinned to the WAN must never be captured either
+        for item in spec.get("extra_nft", []):
+            if item["name"] == "camera-wan-only" and item["ip"] not in excl:
+                excl.append(item["ip"])
         out.add("etc/wrt-capture.conf", tpl(("conf", "wrt-capture.conf"), {
-            "INTERVAL": 120, "SRC_EXCLUDE_V4": " ".join(cap.get("src_exclude_v4", [])),
-            "HEALTH_MODE": cap.get("health_mode", "local")}))
+            "INTERVAL": 120, "SRC_EXCLUDE_V4": " ".join(excl), "HEALTH_MODE": cap.get("health_mode", "local")}))
     if "tailscale" in spec:
         out.add("etc/xray-ts/config.json", dump_json(xray_ts_config()))
         ts = spec["tailscale"]

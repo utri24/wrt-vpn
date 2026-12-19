@@ -4,7 +4,7 @@ import unittest
 
 from wrtbundle import BundleError
 from wrtbundle.schema import validate
-from wrtbundle.spec import (Secrets, check_semantics, derive_services, load_schema, path_order, services)
+from wrtbundle.spec import (DEPENDS, NEEDS_SECTION, Secrets, check_semantics, load_schema, path_order, services)
 
 
 class SpecValidation(unittest.TestCase):
@@ -59,7 +59,7 @@ class Semantics(unittest.TestCase):
         self.fails(mutated(support.golden_spec(), ("identity", "keep")), "only used with identity fresh")
 
     def test_tailscale_needs_hub(self):
-        s = mutated(support.golden_spec(), ("hub", DELETE), ("capture", DELETE), ("services", ["reverse_ssh"]))
+        s = mutated(support.golden_spec(), ("hub", DELETE), ("capture", DELETE))
         self.fails(s, "tailscale: needs the hub")
 
     def test_pppoe_needs_credential_files(self):
@@ -78,49 +78,51 @@ class Semantics(unittest.TestCase):
         self.fails(mutated(support.golden_spec(), ("modem", {"proto": "dhcp", "device": "/dev/cdc-wdm0"})), "network device name")
 
 
-class DependencyTable(unittest.TestCase):
-    def test_default_services(self):
-        self.assertEqual(derive_services(support.minimal_spec()), {"reverse_ssh"})
-        full = services(support.golden_spec())
-        self.assertEqual(full[0], "reverse_ssh")
-        self.assertEqual(sorted(full), sorted(["reverse_ssh", "wrt-dns", "xray-ts", "tailscale", "wrt-ts-exit", "xray",
-                                               "wrt-priority2", "wrt-capture", "wrt-dns-vpn-endpoint"]))
+class DerivedServices(unittest.TestCase):
+    def test_services_key_is_gone(self):
+        e = validate(mutated(support.golden_spec(), ("services", ["reverse_ssh"])), load_schema())
+        self.assertEqual(e, [("$.services", "unknown key")])
 
-    def test_reverse_ssh_is_required(self):
-        s = mutated(support.golden_spec(), ("services", ["xray"]))
-        with self.assertRaises(BundleError) as cm:
-            services(s)
-        self.assertIn("reverse_ssh is always required", str(cm.exception))
+    def test_expected_lists(self):
+        self.assertEqual(services(support.minimal_spec()), ["reverse_ssh"])
+        self.assertEqual(services(support.golden_spec()), ["reverse_ssh", "wrt-dns", "xray-ts", "tailscale", "wrt-ts-exit",
+                                                           "xray", "wrt-priority2", "wrt-capture", "wrt-dns-vpn-endpoint"])
 
-    def test_dependencies(self):
-        base = support.golden_spec()
-        cases = {
-            "tailscale needs xray": ["reverse_ssh", "tailscale", "xray-ts"],
-            "tailscale needs xray-ts": ["reverse_ssh", "tailscale", "xray"],
-            "xray-ts needs xray": ["reverse_ssh", "xray-ts"],
-            "wrt-capture needs xray": ["reverse_ssh", "wrt-capture"],
-            "wrt-priority2 needs xray": ["reverse_ssh", "wrt-priority2"],
-            "wrt-dns-vpn-endpoint needs xray": ["reverse_ssh", "wrt-dns-vpn-endpoint"],
-            "wrt-ts-exit needs tailscale": ["reverse_ssh", "wrt-ts-exit"],
+    def test_every_valid_section_combination_satisfies_the_dependency_table(self):
+        import itertools
+        base = support.minimal_spec()
+        gold = support.golden_spec()
+        pieces = {
+            "hub": [("hub", gold["hub"])],
+            "tailscale": [("tailscale", {"port": 41651, "auth_key_file": "tailscale-authkey"}), ("identity", "fresh")],
+            "exit": [("tailscale.exit_node", "100.64.0.1")],
+            "capture": [("capture", {})],
+            "dns": [("dns", {"profile": "standard"})],
+            "socks": [("relay.socks", gold["relay"]["socks"])],
         }
-        for needle, lst in cases.items():
-            with self.subTest(needle):
-                with self.assertRaises(BundleError) as cm:
-                    services(mutated(base, ("services", lst)))
-                self.assertIn(needle, str(cm.exception))
-
-    def test_service_needs_its_section(self):
-        s = mutated(support.minimal_spec(), ("services", ["reverse_ssh", "wrt-dns"]))
-        with self.assertRaises(BundleError) as cm:
-            services(s)
-        self.assertIn("needs the spec section dns", str(cm.exception))
-        s = mutated(support.minimal_spec(), ("services", ["reverse_ssh", "utri-socks"]))
-        with self.assertRaises(BundleError):
-            services(s)
-
-    def test_duplicate_service(self):
-        with self.assertRaises(BundleError):
-            services(mutated(support.golden_spec(), ("services", ["reverse_ssh", "reverse_ssh"])))
+        n = 0
+        for r in range(len(pieces) + 1):
+            for combo in itertools.combinations(pieces, r):
+                edits = [e for name in combo for e in pieces[name]]
+                spec = mutated(base, *edits) if not ("exit" in combo and "tailscale" not in combo) else None
+                if spec is None:
+                    continue
+                try:
+                    check_semantics(spec)
+                except BundleError:
+                    # only combinations the validator rejects by a named rule may fail
+                    self.assertTrue("hub" not in combo and ("tailscale" in combo or "capture" in combo), combo)
+                    continue
+                n += 1
+                want = set(services(spec))
+                self.assertIn("reverse_ssh", want, combo)
+                for svc in want:
+                    for dep in DEPENDS.get(svc, []):
+                        self.assertIn(dep, want, (combo, svc))
+                    self.assertTrue(NEEDS_SECTION.get(svc) is None or NEEDS_SECTION[svc] in combo or svc == "utri-socks", (combo, svc))
+                self.assertEqual("utri-socks" in want, "socks" in combo and "hub" not in combo, combo)
+                self.assertEqual("wrt-priority2" in want, "hub" in combo, combo)
+        self.assertGreater(n, 15)
 
 
 class PathOrder(unittest.TestCase):
@@ -130,11 +132,20 @@ class PathOrder(unittest.TestCase):
         self.assertEqual(path_order(s), ["proxy-welcome", "ts-exit"])
 
     def test_unavailable_or_duplicate(self):
-        for order in (["ts-exit", "ts-exit"], ):
-            with self.assertRaises(BundleError):
-                path_order(mutated(support.golden_spec(), ("paths", {"order": order})))
         with self.assertRaises(BundleError):
-            path_order(mutated(support.golden_spec(), ("tailscale.exit_node", DELETE), ("services", ["reverse_ssh", "xray", "xray-ts", "tailscale", "wrt-priority2", "wrt-capture", "wrt-dns-vpn-endpoint", "wrt-dns"]), ("paths", {"order": ["ts-exit"]})))
+            path_order(mutated(support.golden_spec(), ("paths", {"order": ["ts-exit", "ts-exit"]})))
+        s = mutated(support.golden_spec(), ("tailscale.exit_node", DELETE), ("paths", {"order": ["ts-exit"]}))
+        with self.assertRaises(BundleError) as cm:
+            path_order(s)
+        self.assertIn("paths.order: ts-exit is not available", str(cm.exception))
+
+    def test_ts_paths_need_the_tailscale_section(self):
+        s = mutated(support.golden_spec(), ("tailscale", DELETE), ("identity", "keep"), ("paths", {"order": ["proxy-welcome", "ts-nano"]}))
+        with self.assertRaises(BundleError) as cm:
+            check_semantics(s)
+        self.assertIn("paths.order: ts-nano is not available", str(cm.exception))
+        no_ts = mutated(support.golden_spec(), ("tailscale", DELETE), ("identity", "keep"))
+        self.assertEqual(path_order(no_ts), ["proxy-welcome", "utri-ssh"])
 
 
 class SecretFiles(support.Workdir):

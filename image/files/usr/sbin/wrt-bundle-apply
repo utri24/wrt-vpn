@@ -28,8 +28,12 @@ RESTORE_JOURNAL=$W/restore.journal
 PENDING=$W/confirm.pending
 LOCKFILE=/var/lock/wrt-bundle.lock
 TIMER_PID=/var/run/wrt-bundle-confirm.pid
-STATUS=/tmp/wrt-bundle-apply.status
-LOGFILE=/tmp/wrt-bundle-apply.log
+# per request: the foreground command and its detached child share one id, so two
+# requests never read or overwrite each other's status, log or staging directory
+REQ=${WRT_BUNDLE_REQ:-$$}
+export WRT_BUNDLE_REQ=$REQ
+STATUS=/tmp/wrt-bundle-apply.$REQ.status
+LOGFILE=/tmp/wrt-bundle-apply.$REQ.log
 BUILD_INFO=/usr/lib/wrt-vpn/build-info
 KEEP=3
 
@@ -408,7 +412,7 @@ drop_staged() {
 internal_apply() { # <bundle>
 	local rc
 	echo running > "$STATUS"
-	lock || { drop_staged "$1"; echo "failed: lock" > "$STATUS"; exit 1; }
+	lock || { drop_staged "$1"; echo busy > "$STATUS"; exit 1; }
 	validate_bundle "$1" && check_target
 	rc=$?
 	if [ $rc -eq 0 ]; then transaction "$1"; rc=$?; fi
@@ -424,7 +428,7 @@ internal_apply() { # <bundle>
 internal_rollback() {
 	local b rc
 	echo running > "$STATUS"
-	lock || { echo "failed: lock" > "$STATUS"; exit 1; }
+	lock || { echo busy > "$STATUS"; exit 1; }
 	b=$(backup_of "$PENDING")
 	[ -n "$b" ] || b=$(ls -1t "$BACKUPS"/*.tgz 2>/dev/null | head -n 1)
 	if [ -z "$b" ]; then log "no backup to restore"; unlock; echo failed > "$STATUS"; exit 1; fi
@@ -444,7 +448,10 @@ detach() {
 	if [ "${WRT_BUNDLE_FOREGROUND:-0}" = 1 ]; then
 		sh "$0" "$@" >> "$LOGFILE" 2>&1 </dev/null
 		cat "$LOGFILE"
-		[ "$(cat "$STATUS")" = ok ]
+		st=$(cat "$STATUS")
+		rm -f "$STATUS"
+		[ "$st" = busy ] && log "busy: another wrt-bundle operation is running; nothing changed"
+		[ "$st" = ok ]
 		return
 	fi
 	setsid sh "$0" "$@" >> "$LOGFILE" 2>&1 </dev/null &
@@ -453,7 +460,11 @@ detach() {
 		s=$(cat "$STATUS" 2>/dev/null)
 		n=$(wc -l < "$LOGFILE")
 		[ "$n" -le "$shown" ] || { tail -n +$((shown + 1)) "$LOGFILE"; shown=$n; }
-		case "$s" in ok) return 0 ;; failed*) return 1 ;; esac
+		case "$s" in
+		ok) rm -f "$STATUS"; return 0 ;;
+		busy) rm -f "$STATUS"; log "busy: another wrt-bundle operation is running; nothing changed"; return 1 ;;
+		failed*) rm -f "$STATUS"; log "failed; details in $LOGFILE"; return 1 ;;
+		esac
 		sleep 1
 	done
 }

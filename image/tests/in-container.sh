@@ -365,8 +365,11 @@ sh "$APPLY" --confirm >/dev/null 2>&1; snapB=$(tree_hash); sleep 5
 reset_bundle_state
 ( flock -n 9 && sleep 4 ) 9>/var/lock/wrt-bundle.lock &
 sleep 1
+mkdir -p /tmp/wrt-bundle.OTHER1; : > /tmp/wrt-bundle.OTHER1/bundle.tgz
 apply --force-router "$FX/a1.tgz" >/dev/null 2>&1; rc=$?
-[ $rc -ne 0 ] && grep -q "another wrt-bundle operation" /tmp/apply.out && [ ! -e /etc/wrt-vpn/confirm.pending ] && ok "a held lock refuses a second operation" || fail "lock not honoured"
+[ $rc -ne 0 ] && grep -q "another wrt-bundle operation" /tmp/apply.out && grep -q "busy: another wrt-bundle operation is running; nothing changed" /tmp/apply.out && [ ! -e /etc/wrt-vpn/confirm.pending ] && ok "a held lock refuses a second operation as busy, nothing changed" || fail "lock not honoured"
+[ -f /tmp/wrt-bundle.OTHER1/bundle.tgz ] && ok "a lock refusal leaves another request's staging directory alone" || fail "foreign staging directory deleted"
+rm -rf /tmp/wrt-bundle.OTHER1
 wait
 apply --force-router "$FX/a1.tgz"; sh "$APPLY" --confirm >/dev/null 2>&1
 snapA=$(tree_hash)
@@ -376,6 +379,14 @@ sleep 1
 WRT_BUNDLE_CONFIRM_SECS=1 WRT_BUNDLE_LOCK_RETRY_SECS=1 sh "$APPLY" --boot >/dev/null 2>&1
 sleep 9
 [ "$(tree_hash)" = "$snapA" ] && [ -s /tmp/reboots ] && ok "confirm timer retries the lock and still restores the previous bundle" || fail "timer gave up on a busy lock"
+wait
+
+# the TIMER itself meets a busy lock when it fires
+apply "$FX/a2.tgz"; rm -f /tmp/reboots
+WRT_BUNDLE_CONFIRM_SECS=3 WRT_BUNDLE_LOCK_RETRY_SECS=1 sh "$APPLY" --boot >/dev/null 2>&1
+( flock -n 9 && sleep 6 ) 9>/var/lock/wrt-bundle.lock &
+sleep 12
+[ "$(tree_hash)" = "$snapA" ] && [ -s /tmp/reboots ] && ok "confirm timer firing while the lock is busy waits and then restores" || fail "timer abandoned the rollback on contention"
 wait
 
 # staging copy: validation and extraction never read the uploaded path again

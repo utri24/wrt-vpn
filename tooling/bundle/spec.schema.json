@@ -536,8 +536,7 @@
     "public_key",
     "short_id",
     "sni",
-    "vision_uuid_file",
-    "ts_nano_uuid_file"
+    "vision_uuid_file"
    ],
    "additionalProperties": false
   },
@@ -662,13 +661,6 @@
     ],
     "additionalProperties": false
    }
-  },
-  "services": {
-   "type": "array",
-   "items": {
-    "$ref": "#/definitions/service"
-   },
-   "minItems": 1
   }
  }
 }
