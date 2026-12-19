@@ -6,9 +6,11 @@
 # python3 file wget ...).
 #
 # Usage: image/build-image [--version V] [--work DIR] [--out DIR] [--update-manifest]
-#   --version          image version: a tag (img-*) or g<short sha> (default)
+#   --version          image version; default $IMAGE_VERSION (the workflow passes the
+#                      img-* tag), else g<short sha>. HEAD's tags are never consulted.
 #   --work DIR         scratch directory (default image/build)
 #   --out DIR          release files (default image/out)
+#   --print-version    print the resolved version and exit
 #   --update-manifest  write packages/expected-manifest.txt from this build
 #                      instead of comparing with it
 # Environment:
@@ -22,6 +24,7 @@ work="$here/build"
 out="$here/out"
 version=""
 update_manifest=0
+print_version=0
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -29,7 +32,8 @@ while [ $# -gt 0 ]; do
 	--work) work=$2; shift 2 ;;
 	--out) out=$2; shift 2 ;;
 	--update-manifest) update_manifest=1; shift ;;
-	-h|--help) sed -n '2,19p' "${BASH_SOURCE[0]}"; exit 0 ;;
+	--print-version) print_version=1; shift ;;
+	-h|--help) sed -n '2,24p' "${BASH_SOURCE[0]}"; exit 0 ;;
 	*) echo "build-image: unknown argument $1" >&2; exit 2 ;;
 	esac
 done
@@ -44,11 +48,13 @@ die() { printf 'build-image: ERROR: %s\n' "$*" >&2; exit 1; }
 [ -n "${SETUP_WIFI_SSID:-}" ] && [ -n "${SETUP_WIFI_KEY:-}" ] || die "setup-wifi.env must set SETUP_WIFI_SSID and SETUP_WIFI_KEY"
 
 commit=$(git -C "$repo" rev-parse HEAD)
-if [ -z "$version" ]; then
-	version="g$(git -C "$repo" rev-parse --short=8 HEAD)"
-	if tag=$(git -C "$repo" describe --exact-match --tags --match 'img-*' 2>/dev/null); then version=$tag; fi
-fi
+# The version is given explicitly (--version or IMAGE_VERSION: the workflow passes
+# the triggering tag). It is never rediscovered from HEAD's tags; without it the
+# image is an untagged build, g<short sha>.
+[ -n "$version" ] || version=${IMAGE_VERSION:-}
+[ -n "$version" ] || version="g$(git -C "$repo" rev-parse --short=8 HEAD)"
 case "$version" in *[!A-Za-z0-9._-]*|'') die "version '$version' has characters outside [A-Za-z0-9._-]" ;; esac
+if [ "$print_version" = 1 ]; then echo "$version"; exit 0; fi
 log "version $version, commit $commit"
 
 work=$(mkdir -p "$work" && cd "$work" && pwd)

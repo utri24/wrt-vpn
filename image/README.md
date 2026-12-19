@@ -25,3 +25,12 @@ release (repository secret `PUBLIC_DENYLIST` is required for tag builds).
 ImageBuilder enables every init script it finds in the rootfs that is not in
 `DISABLED_SERVICES`, so `build-image` disables every init script named in
 `overlay.list` except `wrt-vpn-services` (plus `mwan3` and `https-dns-proxy`).
+
+Tests: `image/tests/run-tests` (needs docker; run by CI before the build) runs the
+first-boot defaults script and `wrt-vpn-services` in an OpenWrt 25.12.6 rootfs
+container, and checks the version rule of `build-image`. The version is never
+found from HEAD's tags: the workflow passes the `img-*` tag as `IMAGE_VERSION`.
+
+Migration for existing routers (the bundle writes both): `/etc/utri-socks.conf`
+must set `UTRI_HOST` (the init has no default and refuses to start without it), and
+every `reverse_ssh` relay section needs `option route 'wan'` or `'tailscale'`.
