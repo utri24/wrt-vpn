@@ -1,0 +1,7 @@
+# Included in inet fw4. IPv4 forwarding of the host 192.168.77.181 stays on the physical WAN
+# even if a policy route or VPN configuration changes; other egress is dropped.
+chain camera_wan_only_forward {
+    type filter hook forward priority -5; policy accept;
+    iifname "br-lan" ip saddr 192.168.77.181 oifname "wan" counter return
+    iifname "br-lan" ip saddr 192.168.77.181 counter drop
+}

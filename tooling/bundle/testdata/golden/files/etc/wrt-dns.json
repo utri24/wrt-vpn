@@ -1,0 +1,50 @@
+{
+  "proxy": "http://127.0.0.1:1081",
+  "resolvers": [
+    {
+      "name": "tunnel_google",
+      "mode": "tunnel",
+      "port": 5053,
+      "url": "https://8.8.8.8/dns-query"
+    },
+    {
+      "name": "direct_google",
+      "mode": "direct",
+      "port": 5055,
+      "url": "https://8.8.8.8/dns-query"
+    },
+    {
+      "name": "direct_cloudflare",
+      "mode": "direct",
+      "port": 5056,
+      "url": "https://1.1.1.1/dns-query"
+    }
+  ],
+  "rescue": [
+    "77.88.8.8",
+    "77.88.8.1"
+  ],
+  "rescue_allowed": false,
+  "probe_names": [
+    ".",
+    "example.com"
+  ],
+  "probe_timeout_ms": 2000,
+  "interval_s": 5,
+  "fail_after_s": 10,
+  "recover_after_s": 10,
+  "rescue_after_s": 30,
+  "dwell_s": 60,
+  "reconcile_after_transition_s": 2,
+  "reconcile_interval_s": 60,
+  "dump_wait_ms": 1000,
+  "dump_settle_ms": 500,
+  "local_dns_addr": "127.0.0.1:53",
+  "local_control_name": "localhost",
+  "servers_file": "/tmp/encrypted-dns.servers",
+  "mode_file": "/tmp/encrypted-dns.mode",
+  "status_file": "/tmp/wrt-dns/status.json",
+  "restarts_file": "/tmp/wrt-dns/restarts",
+  "priority_selected_file": "/tmp/wrt-priority/tcp.selected",
+  "restart_tunnel_on_switch": true
+}

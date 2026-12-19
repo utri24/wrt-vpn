@@ -23,11 +23,11 @@ echo "ok    build-image version: explicit only"
 
 fx=$(mktemp -d); trap 'rm -rf "$tmp" "$fx"' EXIT
 python3 "$here/make-fixtures" "$fx"
-# a golden bundle from the real builder, when it is available (tooling/bundle)
-if [ -x "$repo/tooling/bundle/wrt-bundle" ]; then
-	python3 "$repo/tooling/bundle/wrt-bundle" build --spec "$repo/tooling/bundle/testdata/spec.json" \
-		--secrets-dir "$repo/tooling/bundle/testdata/secrets" --out "$fx/golden.tgz" >/dev/null
-fi
+# the golden bundle of tooling/bundle, built by the real builder from fake secrets
+python3 "$repo/tooling/bundle/testdata/make-secrets" "$fx/secrets"
+python3 "$repo/tooling/bundle/wrt-bundle" build --spec "$repo/tooling/bundle/testdata/spec.json" \
+	--secrets-dir "$fx/secrets" --out "$fx/golden.tgz" >/dev/null
+rm -rf "$fx/secrets"
 
 docker run --rm --platform linux/amd64 \
 	-v "$repo/image/files:/files:ro" -v "$here:/tests:ro" -v "$repo/tooling/templates:/templates:ro" -v "$repo/image/setup-wifi.env:/setup-wifi.env:ro" -v "$fx:/fixtures:ro" \
