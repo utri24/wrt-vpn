@@ -224,6 +224,12 @@ make_backup() {
 		[ ! -f "$W/bundle-files" ] || cat "$W/bundle-files"
 		echo etc/wrt-vpn/bundle-info
 		echo etc/wrt-vpn/bundle-files
+		# identity paths are listed even when absent, so a rollback removes what was
+		# created after the apply (a Tailscale state, generated host keys)
+		echo etc/tailscale/tailscaled.state
+		echo etc/dropbear/dropbear_rsa_host_key
+		echo etc/dropbear/dropbear_ed25519_host_key
+		echo etc/dropbear/dropbear_ecdsa_host_key
 		[ ! -d /etc/tailscale ] || find /etc/tailscale -type f | sed 's|^/||'
 		for p in /etc/dropbear/dropbear_*_host_key; do [ -e "$p" ] && echo "${p#/}"; done
 	} 2>/dev/null | LC_ALL=C sort -u > "$lst.all"

@@ -59,7 +59,14 @@ def _write_atomic(target, data, force):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.rename(tmp, target)
+        if force:
+            os.rename(tmp, target)
+        else:
+            try:
+                os.link(tmp, target)  # fails if the target appeared meanwhile; never replaces
+            except FileExistsError:
+                raise BundleError("output exists: %s (use --force to replace it)" % os.path.basename(target))
+            os.unlink(tmp)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)

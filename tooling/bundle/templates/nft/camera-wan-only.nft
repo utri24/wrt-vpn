@@ -2,6 +2,6 @@
 # even if a policy route or VPN configuration changes; other egress is dropped.
 chain camera_wan_only_forward {
     type filter hook forward priority -5; policy accept;
-    iifname "br-lan" ip saddr @IP@ oifname "wan" counter return
+    iifname "br-lan" ip saddr @IP@ oifname "@WAN_DEV@" counter return
     iifname "br-lan" ip saddr @IP@ counter drop
 }

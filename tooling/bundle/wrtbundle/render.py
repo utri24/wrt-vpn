@@ -109,7 +109,7 @@ class Out:
 def render_network(spec, sec):
     lan = spec["lan"]
     wan = spec.get("wan", {"proto": "dhcp"})
-    wdev = wan.get("device", "wan")
+    wdev = wan_device(spec)
     ports = "".join(lst("ports", p) for p in lan.get("ports", ["lan1", "lan2"]))
     blocks = ""
     if "macaddr" in wan:
@@ -183,6 +183,11 @@ def render_wireless(spec, sec):
             body += opt("disabled", "1")
         out += section("wifi-iface", "wifi_" + band, body)
     return tidy(tpl(("uci", "wireless"), {"WIFI_BLOCKS": out}))
+
+
+def wan_device(spec):
+    """The WAN network device: the value render_network writes and the nft snippets match."""
+    return spec.get("wan", {}).get("device", "wan")
 
 
 def render_firewall(spec, svc):
@@ -404,7 +409,7 @@ def build_members(spec, secrets_dir, carry_over=None):
         if "auth_key_file" in ts and ident == "fresh":
             out.add("etc/tailscale/authkey", sec.read("tailscale.auth_key_file", ts["auth_key_file"], "tskey") + "\n", 0o600)
         if ts.get("force_derp"):
-            out.add("etc/nftables.d/10-tailscale-force-derp.nft", tpl(("nft", "force-derp.nft"), {"PORT": ts.get("port", 41641)}))
+            out.add("etc/nftables.d/10-tailscale-force-derp.nft", tpl(("nft", "force-derp.nft"), {"PORT": ts.get("port", 41641), "WAN_DEV": wan_device(spec)}))
         if "exit_node" in ts:
             out.add("etc/crontabs/root", _read("conf", "crontab-ts-exit"), 0o600)
     if "dns" in spec:
@@ -413,7 +418,7 @@ def build_members(spec, secrets_dir, carry_over=None):
         if item["name"] == "tailscale-mss":
             out.add("etc/nftables.d/12-tailscale-mss.nft", _read("nft", "tailscale-mss.nft"))
         else:
-            out.add("etc/nftables.d/11-camera-wan-only.nft", tpl(("nft", "camera-wan-only.nft"), {"IP": item["ip"]}))
+            out.add("etc/nftables.d/11-camera-wan-only.nft", tpl(("nft", "camera-wan-only.nft"), {"IP": item["ip"], "WAN_DEV": wan_device(spec)}))
 
     if carry_over:
         for name, data in sorted(carry_over.items()):

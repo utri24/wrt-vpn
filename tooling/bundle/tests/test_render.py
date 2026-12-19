@@ -167,6 +167,17 @@ class Files(support.Workdir):
                          ["reverse_ssh", "wrt-dns", "xray-ts", "tailscale", "wrt-ts-exit", "xray", "wrt-priority2", "wrt-capture", "wrt-dns-vpn-endpoint"])
         self.assertEqual(files["etc/wrt-endpoint/target"][0], b"/etc/xray/config.json xray 1081 19090\n")
 
+    def test_nft_snippets_use_the_spec_wan_device(self):
+        s = mutated(support.golden_spec(), ("wan.device", "eth9"))
+        files = self.build(s).files
+        self.assertIn("option device 'eth9'", files["etc/config/network"][0].decode())
+        for n in ("etc/nftables.d/10-tailscale-force-derp.nft", "etc/nftables.d/11-camera-wan-only.nft"):
+            text = files[n][0].decode()
+            self.assertIn('oifname "eth9"', text, n)
+            self.assertNotIn('oifname "wan"', text, n)
+        default = self.build().files["etc/nftables.d/11-camera-wan-only.nft"][0].decode()
+        self.assertIn('oifname "wan"', default)
+
     def test_minimal_spec_is_management_only(self):
         files = self.build(support.minimal_spec()).files
         self.assertEqual(sorted(files), ["etc/config/dhcp", "etc/config/dropbear", "etc/config/firewall", "etc/config/network",

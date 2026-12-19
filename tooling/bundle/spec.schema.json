@@ -110,6 +110,7 @@
   "serial",
   "image",
   "authorized_keys_file",
+  "lan",
   "relay"
  ],
  "additionalProperties": false,

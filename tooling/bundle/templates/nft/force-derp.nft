@@ -13,5 +13,5 @@ set hub_endpoint_v4 {
 chain tailscale_force_derp_output_raw {
     type filter hook output priority raw; policy accept;
     ip daddr @hub_endpoint_v4 udp sport @PORT@ counter accept comment "hub_peer_direct"
-    oifname "wan" meta nfproto ipv4 udp sport @PORT@ counter drop comment "force tailscale DERP"
+    oifname "@WAN_DEV@" meta nfproto ipv4 udp sport @PORT@ counter drop comment "force tailscale DERP"
 }

@@ -91,6 +91,33 @@ class Build(support.Workdir):
         self.assertIn("not valid JSON", err)
 
 
+class AtomicWriter(support.Workdir):
+    def test_race_between_temp_creation_and_publish_never_replaces(self):
+        from wrtbundle import BundleError, cli
+        target = os.path.join(self.tmp, "race.tgz")
+        real = cli._tmp_for
+
+        def racing(t):
+            r = real(t)
+            with open(t, "w") as f:   # the target appears after the check, before publishing
+                f.write("someone else")
+            return r
+        cli._tmp_for = racing
+        try:
+            with self.assertRaises(BundleError) as cm:
+                cli._write_atomic(target, b"mine", False)
+        finally:
+            cli._tmp_for = real
+        self.assertIn("use --force", str(cm.exception))
+        with open(target) as f:
+            self.assertEqual(f.read(), "someone else")
+        self.assertEqual([n for n in os.listdir(self.tmp) if n.endswith(".tmp")], [])
+        cli._write_atomic(target, b"forced", True)
+        with open(target, "rb") as f:
+            self.assertEqual(f.read(), b"forced")
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
+
+
 class CarryOver(support.Workdir):
     def archive(self, members):
         p = os.path.join(self.tmp, "carry.tgz")

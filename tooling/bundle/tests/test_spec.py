@@ -29,6 +29,75 @@ class SpecValidation(unittest.TestCase):
         e = self.errs(mutated(support.golden_spec(), ("hub.public_key", DELETE)))
         self.assertIn(("$.hub.public_key", "missing required key"), e)
 
+    def test_lan_is_required_and_fails_with_a_field_path(self):
+        spec = mutated(support.golden_spec(), ("lan", DELETE))
+        self.assertIn(("$.lan", "missing required key"), self.errs(spec))
+        import os, tempfile, json
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.json")
+            with open(path, "w") as f:
+                json.dump(spec, f)
+            from wrtbundle.spec import load_spec
+            with self.assertRaises(BundleError) as cm:
+                load_spec(path)
+            self.assertIn("$.lan: missing required key", str(cm.exception))
+
+    def test_deleting_any_required_key_is_a_validation_error_never_an_exception(self):
+        import copy
+        schema = load_schema()
+
+        def resolve(sc):
+            while "$ref" in sc:
+                sc = schema["definitions"][sc["$ref"].rsplit("/", 1)[1]]
+            return sc
+
+        found = []
+
+        def walk(value, sc, path):
+            sc = resolve(sc)
+            if sc.get("type") == "object" and isinstance(value, dict):
+                for k in sc.get("required", []):
+                    found.append((path, k))
+                for k, v in value.items():
+                    if k in sc.get("properties", {}):
+                        walk(v, sc["properties"][k], path + [k])
+            elif sc.get("type") == "array" and isinstance(value, list):
+                for i, v in enumerate(value):
+                    walk(v, sc["items"], path + [i])
+
+        for spec in (support.golden_spec(), support.minimal_spec()):
+            walk(spec, schema, [])
+        self.assertGreater(len(found), 30)
+        for path, key in found:
+            bad = copy.deepcopy(support.golden_spec() if key not in ("remote_user",) or True else None)
+            # use whichever golden spec holds the path
+            for base in (support.golden_spec(), support.minimal_spec()):
+                cur, ok = base, True
+                for part in path:
+                    try:
+                        cur = cur[part]
+                    except (KeyError, IndexError, TypeError):
+                        ok = False
+                        break
+                if ok and isinstance(cur, dict) and key in cur:
+                    bad = copy.deepcopy(base)
+                    tgt = bad
+                    for part in path:
+                        tgt = tgt[part]
+                    del tgt[key]
+                    break
+            errs = self.errs(bad)
+            self.assertTrue(any(e[1] == "missing required key" and e[0].endswith("." + key) for e in errs), (path, key))
+            import json, os, tempfile
+            from wrtbundle.spec import load_spec
+            with tempfile.TemporaryDirectory() as d:
+                sp = os.path.join(d, "s.json")
+                with open(sp, "w") as f:
+                    json.dump(bad, f)
+                with self.assertRaises(BundleError) as cm:  # never a KeyError
+                    load_spec(sp)
+                self.assertIn("missing required key", str(cm.exception))
+
     def test_bad_values_by_regex(self):
         bad = [
             ("router.id", "Lab 1"), ("router.hostname", "a_b"), ("serial", "2026-13-01.1"), ("serial", "2026-12-19"),

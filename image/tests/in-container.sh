@@ -316,6 +316,12 @@ rm -f /tmp/reboots; apply "$FX/a2.tgz"; rc=$?
 [ ! -e /etc/tailscale/tailscaled.state ] && [ ! -e /etc/dropbear/dropbear_ed25519_host_key ] && [ ! -e /etc/tailscale/authkey ] && ok "apply: identity=fresh removes Tailscale state and host keys (and the old key file)" || fail "fresh identity removals missing"
 sh "$APPLY" --rollback >/tmp/apply.out 2>&1; rc=$?
 [ $rc -eq 0 ] && [ "$(tree_hash)" = "$snapA" ] && [ ! -e /etc/wrt-vpn/confirm.pending ] && [ ! -e /etc/wrt-vpn/restore.journal ] && ok "--rollback restores files, recorded absences and identity exactly" || { fail "rollback did not restore the previous state"; cat /tmp/apply.out; }
+# identity paths that did not exist are recorded as absent: rollback removes what appeared later
+reset_bundle_state; rm -rf /etc/tailscale
+apply --force-router "$FX/a2.tgz"
+mkdir -p /etc/tailscale; printf 'NEW-STATE\n' > /etc/tailscale/tailscaled.state
+sh "$APPLY" --rollback >/tmp/apply.out 2>&1
+[ ! -e /etc/tailscale/tailscaled.state ] && ok "rollback removes a Tailscale state created after the apply" || fail "state created after apply survived the rollback"
 # a protected identity: a keep bundle without the identity files does not delete them
 reset_bundle_state; apply --force-router "$FX/a1.tgz"; sh "$APPLY" --confirm >/dev/null 2>&1
 printf 'STATE\n' > /etc/tailscale/tailscaled.state
