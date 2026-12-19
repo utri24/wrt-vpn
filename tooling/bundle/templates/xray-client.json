@@ -1,0 +1,41 @@
+{
+  "log": {"loglevel": "warning", "access": "none"},
+  "dns": {
+    "servers": [
+      {"tag": "tunneled-doh", "address": "https://cloudflare-dns.com/dns-query"},
+      {"tag": "bootstrap", "address": "1.1.1.1", "port": 53, "domains": ["domain:cloudflare-dns.com"]}
+    ],
+    "queryStrategy": "UseIPv4",
+    "tag": "dns-internal"
+  },
+  "inbounds": [
+    {"tag": "http-in", "listen": "127.0.0.1", "port": 1081, "protocol": "http"},
+    {"tag": "dns-fwd-in", "listen": "127.0.0.1", "port": 5353, "protocol": "dokodemo-door",
+     "settings": {"address": "1.1.1.1", "port": 53, "network": "udp", "followRedirect": false}},
+    {"tag": "tproxy-in", "listen": "0.0.0.0", "port": 12345, "protocol": "dokodemo-door",
+     "settings": {"network": "tcp,udp", "followRedirect": true},
+     "sniffing": {"enabled": true, "destOverride": ["http", "tls", "quic"], "routeOnly": false},
+     "streamSettings": {"sockopt": {"tproxy": "tproxy"}}},
+    {"tag": "ctl-in", "listen": "127.0.0.1", "port": 1085, "protocol": "http"}
+  ],
+  "outbounds": [
+    {"tag": "direct", "protocol": "freedom"},
+    {"tag": "dns-out", "protocol": "dns"},
+    {"tag": "blocked", "protocol": "blackhole"}
+  ],
+  "routing": {
+    "domainStrategy": "AsIs",
+    "rules": [
+      {"type": "field", "inboundTag": ["ctl-in"], "balancerTag": "priority-ctl"},
+      {"type": "field", "inboundTag": ["dns-fwd-in"], "outboundTag": "dns-out"},
+      {"type": "field", "inboundTag": ["http-in"], "domain": ["regexp:^derp.*\\.tailscale\\.(com|io|net)$"], "outboundTag": "direct"},
+      {"type": "field", "ruleTag": "ru-direct-direct", "inboundTag": ["tproxy-in"], "domain": ["domain:ru", "domain:su", "domain:xn--p1ai"], "outboundTag": "direct"},
+      {"type": "field", "network": "tcp", "inboundTag": ["http-in", "tproxy-in", "dns-internal"], "balancerTag": "priority-tcp"},
+      {"type": "field", "network": "udp", "inboundTag": ["http-in", "tproxy-in", "dns-internal"], "balancerTag": "priority-udp"}
+    ],
+    "balancers": []
+  },
+  "api": {"tag": "api", "listen": "127.0.0.1:19090", "services": ["HandlerService", "RoutingService", "StatsService"]},
+  "stats": {},
+  "policy": {"system": {"statsOutboundUplink": true, "statsOutboundDownlink": true}}
+}

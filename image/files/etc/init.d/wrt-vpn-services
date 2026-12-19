@@ -1,18 +1,37 @@
 #!/bin/sh /etc/rc.common
-# Single owner of fleet service enablement (image/files, not uci-defaults).
+# Single owner of fleet service startup after the rc loop (image/files, not uci-defaults).
 # Reads /etc/wrt-vpn/enabled-services, written by the per-router bundle and kept by
 # sysupgrade. Absent file: does nothing, so the bare image starts no VPN, relay or
-# Tailscale service. For each listed service that is not enabled yet it runs
-# `enable` and, when it is not running, `start`, in the order rc would run their links. This
-# covers the first boot after a flash, whose rc loop was built before any startup
-# link could exist; on later boots the links exist and the rc loop starts them.
+# Tailscale service. wrt-vpn-early (START=15) creates and removes the startup links on
+# every boot, but rc lists its links before that script runs, so a service enabled for
+# the first time does not start in this boot's rc loop and a service disabled this boot
+# is still started by it. This script (99) closes both gaps:
+#   - for each listed service, in rc link order: enable it if needed and start it
+#     when it has no running instance; one-shot services (table below) are run with
+#     `start` on every boot, because their start is an idempotent "ensure" action;
+#   - stop running services of the image that the list no longer contains;
+#   - restart dnsmasq after wrt-dns was started (it reads the servers file wrt-dns
+#     prepares, and dnsmasq (19) starts after wrt-dns (18) only in the rc loop);
+#   - Tailscale: enroll with /etc/tailscale/authkey and apply the preferences of
+#     /etc/config/tailscale (section prefs) in a detached retry loop.
 
 START=99
 STOP=1
+EXTRA_COMMANDS="tailscale_loop"
+EXTRA_HELP="	tailscale_loop	Enrol and apply Tailscale preferences (detached, started by start)"
 
 LIST=/etc/wrt-vpn/enabled-services
 INITD=/etc/init.d
 SELF=wrt-vpn-services
+# services whose `start` is run on every boot (no long-running process to detect)
+ONESHOT="wrt-ts-exit"
+# the image's own service set; anything else is never stopped
+OURS="xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns"
+TS_BIN=/usr/sbin/tailscale
+TS_AUTHKEY=/etc/tailscale/authkey
+TS_LOOP_PID=/var/run/wrt-vpn-ts-loop.pid
+TS_PROXY_PORT=1083
+TS_XRAY_PORT=19090
 
 _log() { logger -t "$SELF" "$*"; }
 
@@ -27,28 +46,107 @@ _wanted() {
         [ -n "$name" ] || continue
         case "$name" in *[!A-Za-z0-9_.-]*) _log "ignoring invalid name in $LIST"; continue ;; esac
         [ "$name" = "$SELF" ] && continue
+        [ "$name" = wrt-vpn-early ] && continue
         [ -x "$INITD/$name" ] || { _log "$name: no init script, skipped"; continue; }
         s=$(sed -n 's/^START=\([0-9][0-9]*\).*/\1/p' "$INITD/$name" | head -n 1)
         printf 'S%s%s %s\n' "${s:-50}" "$name" "$name"
     done < "$LIST"
 }
 
+_is_oneshot() { case " $ONESHOT " in *" $1 "*) return 0 ;; esac; return 1; }
+
 start() {
+    local listed name s
     [ -r "$LIST" ] || return 0
-    _wanted | LC_ALL=C sort | while read -r _ name; do
-        "$INITD/$name" enabled && continue
-        "$INITD/$name" enable || _log "$name: enable failed"
-        if ! "$INITD/$name" running >/dev/null 2>&1; then
-            "$INITD/$name" start || _log "$name: start failed"
+    listed=" $(_wanted | LC_ALL=C sort | while read -r _ name; do printf '%s ' "$name"; done)"
+    # services of the image that the bundle disabled: stop what the rc loop started
+    for s in $OURS; do
+        [ -x "$INITD/$s" ] || continue
+        case "$listed" in *" $s "*) continue ;; esac
+        if "$INITD/$s" running >/dev/null 2>&1; then
+            "$INITD/$s" stop || _log "$s: stop failed"
+            _log "$s: stopped (not in enabled-services)"
         fi
-        # dnsmasq started before wrt-dns (START=18 < dnsmasq 19) prepared its
-        # upstream servers file; restart it once so it reads that file.
-        if [ "$name" = wrt-dns ] && [ -x "$INITD/dnsmasq" ]; then
-            "$INITD/dnsmasq" restart || _log "dnsmasq restart failed"
-        fi
-        _log "$name: enabled"
     done
+    _wanted | LC_ALL=C sort | while read -r _ name; do
+        "$INITD/$name" enabled || { "$INITD/$name" enable || _log "$name: enable failed"; }
+        if _is_oneshot "$name"; then
+            "$INITD/$name" start || _log "$name: start failed"
+        elif ! "$INITD/$name" running >/dev/null 2>&1; then
+            "$INITD/$name" start || _log "$name: start failed"
+            # dnsmasq started before wrt-dns (START=18 < dnsmasq 19) prepared its
+            # upstream servers file; restart it once so it reads that file.
+            if [ "$name" = wrt-dns ] && [ -x "$INITD/dnsmasq" ]; then
+                "$INITD/dnsmasq" restart || _log "dnsmasq restart failed"
+            fi
+        fi
+        _log "$name: ensured"
+    done
+    case "$listed" in
+    *" tailscale "*)
+        if [ -x "$TS_BIN" ]; then
+            setsid "$INITD/$SELF" tailscale_loop >/dev/null 2>&1 </dev/null &
+        fi
+        ;;
+    esac
     return 0
 }
 
 stop() { return 0; }
+
+# ------------------------------------------------------------------ Tailscale
+
+_listening() { netstat -ltn 2>/dev/null | grep -q "127\.0\.0\.1:$1[[:space:]]"; }
+
+_ts_state() { "$TS_BIN" status --json 2>/dev/null | sed -n 's/.*"BackendState": *"\([A-Za-z]*\)".*/\1/p' | head -n 1; }
+
+# Flags shared by `tailscale up` and `tailscale set`, one per line, from
+# /etc/config/tailscale (section prefs). Values are validated by the bundle builder.
+_ts_flags() {
+    local v
+    printf '%s\n' --accept-dns=false
+    v=$(uci -q get tailscale.prefs.hostname); [ -z "$v" ] || printf '%s\n' "--hostname=$v"
+    v=$(uci -q get tailscale.prefs.accept_routes)
+    case "$v" in 1|true|on|yes) printf '%s\n' --accept-routes=true ;; *) printf '%s\n' --accept-routes=false ;; esac
+    v=$(uci -q get tailscale.prefs.exit_node); printf '%s\n' "--exit-node=$v"
+    v=$(uci -q get tailscale.prefs.advertise_exit_node)
+    case "$v" in 1|true|on|yes) printf '%s\n' --advertise-exit-node=true ;; *) printf '%s\n' --advertise-exit-node=false ;; esac
+    v=$(uci -q get tailscale.prefs.advertise_routes | tr ' ' ','); printf '%s\n' "--advertise-routes=$v"
+}
+
+# Waits for the control-proxy listener (xray-ts) and the main Xray (its API port) so
+# that coordination can reach the control plane, then enrolls and applies preferences,
+# every 30 s for up to an hour. The key file is deleted only after BackendState is
+# Running and the preferences are applied. Test hooks: WRT_TS_LOOP_INTERVAL, WRT_TS_LOOP_TRIES.
+tailscale_loop() {
+    local interval="${WRT_TS_LOOP_INTERVAL:-30}" tries="${WRT_TS_LOOP_TRIES:-120}" n=0 st flags
+    if [ -f "$TS_LOOP_PID" ] && kill -0 "$(cat "$TS_LOOP_PID" 2>/dev/null)" 2>/dev/null; then return 0; fi
+    echo $$ > "$TS_LOOP_PID"
+    while [ "$n" -lt "$tries" ]; do
+        n=$((n + 1))
+        if _listening "$TS_PROXY_PORT" && _listening "$TS_XRAY_PORT"; then
+            st=$(_ts_state)
+            flags=$(_ts_flags)
+            # shellcheck disable=SC2086
+            set -- $flags
+            if [ "$st" = Running ]; then
+                if "$TS_BIN" set "$@"; then
+                    _log "tailscale: preferences applied"
+                    if [ -f "$TS_AUTHKEY" ]; then rm -f "$TS_AUTHKEY"; _log "tailscale: enrolled, key file removed"; fi
+                    break
+                fi
+                _log "tailscale set failed, retrying"
+            elif [ -f "$TS_AUTHKEY" ]; then
+                if "$TS_BIN" up "--auth-key=file:$TS_AUTHKEY" --timeout=60s "$@" >/dev/null 2>&1; then
+                    continue    # the next round sees Running, applies the preferences, removes the key
+                fi
+                _log "tailscale up failed, retrying"
+            elif [ "$st" = NeedsLogin ]; then
+                _log "tailscale: needs login and no auth key present; nothing to do"
+                break
+            fi
+        fi
+        sleep "$interval"
+    done
+    rm -f "$TS_LOOP_PID"
+}

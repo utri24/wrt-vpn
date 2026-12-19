@@ -1,0 +1,7 @@
+# Included in inet fw4. IPv4 forwarding of the host @IP@ stays on the physical WAN
+# even if a policy route or VPN configuration changes; other egress is dropped.
+chain camera_wan_only_forward {
+    type filter hook forward priority -5; policy accept;
+    iifname "br-lan" ip saddr @IP@ oifname "@WAN_DEV@" counter return
+    iifname "br-lan" ip saddr @IP@ counter drop
+}

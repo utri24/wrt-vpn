@@ -139,9 +139,9 @@ while read -r mode dest src extra; do
 	install -D -m "$mode" "$path" "$stage$dest"
 	rows=$((rows + 1))
 	# prepare_rootfs enables every init script found in the rootfs that is not in
-	# DISABLED_SERVICES; ours are all disabled except the single owner.
+	# DISABLED_SERVICES; ours are all disabled except wrt-vpn-early and wrt-vpn-services.
 	case "$dest" in
-	/etc/init.d/wrt-vpn-services) ;;
+	/etc/init.d/wrt-vpn-services|/etc/init.d/wrt-vpn-early) ;;
 	/etc/init.d/*) disabled="$disabled ${dest##*/}" ;;
 	esac
 done < "$here/overlay.list"

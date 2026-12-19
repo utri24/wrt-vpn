@@ -1,0 +1,17 @@
+# Force tailscale on this router to use DERP relays instead of direct UDP.
+#
+# Included by fw4 inside table inet fw4, so it must not declare its own table.
+# Blocking outbound UDP sport 41651 prevents STUN probes and direct magicsock
+# traffic on a CGNAT path. The hub peer is exempt through a named set filled from
+# /etc/wrt-endpoint/address by /usr/local/sbin/wrt-endpoint-nft-sync (called by the
+# endpoint refresh after each push and by a fw4 script include on every fw4
+# start/reload, because a firewall reload recreates the set empty).
+set hub_endpoint_v4 {
+    type ipv4_addr;
+    comment "current hub public IPv4 (wrt-endpoint-nft-sync)";
+}
+chain tailscale_force_derp_output_raw {
+    type filter hook output priority raw; policy accept;
+    ip daddr @hub_endpoint_v4 udp sport 41651 counter accept comment "hub_peer_direct"
+    oifname "wan" meta nfproto ipv4 udp sport 41651 counter drop comment "force tailscale DERP"
+}

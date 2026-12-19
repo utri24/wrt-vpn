@@ -272,3 +272,15 @@ func TestWANRestart(t *testing.T) {
 		t.Fatal("non-bool wan_restart accepted")
 	}
 }
+
+// The golden wrt-priority.json rendered by tooling/bundle must stay loadable by the
+// controller (the bundle builder and the controller share this contract).
+func TestBundleGoldenLoads(t *testing.T) {
+	c, err := Load(filepath.Join("..", "..", "tooling", "bundle", "testdata", "golden", "files", "etc", "wrt-priority.json"))
+	if err != nil {
+		t.Fatalf("golden bundle config does not load: %v", err)
+	}
+	if len(c.Paths) != 4 || c.Paths[0].Tag != "ts-exit" {
+		t.Fatalf("unexpected paths: %+v", c.Paths)
+	}
+}

@@ -1,0 +1,9 @@
+config settings 'settings'
+	option log_stdout '1'
+	option log_stderr '1'
+	option port '@TS_PORT@'
+	option state_file '/etc/tailscale/tailscaled.state'
+	option fw_mode 'auto'
+
+config prefs 'prefs'
+@PREFS@

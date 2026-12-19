@@ -3,13 +3,24 @@ only this file. The directory is kept across sysupgrade (/etc/sysupgrade.conf).
 
 enabled-services
   One init script name per line (blank lines and # comments allowed), for example
-  reverse_ssh. On every boot /etc/init.d/wrt-vpn-services (START=99) reads it.
-  For each listed service that is not yet enabled it runs `enable` and, if the
-  service is not running, `start`, in ascending START order; after starting
-  wrt-dns it restarts dnsmasq. Services that are already enabled are left to the
-  normal rc loop. Without this file nothing is enabled or started: the bare image
-  runs no VPN, relay or Tailscale service and makes no outbound connection to fleet
-  infrastructure.
+  reverse_ssh. Every boot, /etc/init.d/wrt-vpn-early (START=15) enables the listed
+  services of the image and disables the other ones; /etc/init.d/wrt-vpn-services
+  (START=99) then starts each listed service that is not running (one-shot services
+  such as wrt-ts-exit on every boot), stops running services that were disabled, and
+  restarts dnsmasq after wrt-dns. Without this file nothing is enabled or started:
+  the bare image runs no VPN, relay or Tailscale service and makes no outbound
+  connection to fleet infrastructure.
+
+bundle-info, bundle-files
+  Written by the bundle: router id, serial, image tags, content hash, and the member
+  list of the applied bundle (the next apply removes files of the previous bundle
+  that the new one no longer contains).
+
+root-password-hash
+  Optional crypt(3) string; wrt-vpn-early writes it to the root line of /etc/shadow.
+
+apply.journal, restore.journal, confirm.pending, backup/
+  Transaction state of /usr/sbin/wrt-bundle-apply. Do not edit.
 
 Image build information (version, commit, pinned inputs) is in
 /usr/lib/wrt-vpn/build-info.

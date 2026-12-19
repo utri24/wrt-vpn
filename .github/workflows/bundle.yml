@@ -1,0 +1,35 @@
+name: bundle
+
+# Tests of the per-router bundle builder (tooling/bundle). The apply script and the
+# early-boot init are tested in image.yml (image/tests/run-tests).
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'tooling/bundle/**'
+      - 'tooling/templates/wrt-dns/**'
+      - 'tooling/templates/tailscale-control-proxy/**'
+      - 'image/files/usr/sbin/wrt-bundle-apply'
+      - '.github/workflows/bundle.yml'
+  pull_request:
+    paths:
+      - 'tooling/bundle/**'
+      - 'tooling/templates/wrt-dns/**'
+      - 'tooling/templates/tailscale-control-proxy/**'
+      - 'image/files/usr/sbin/wrt-bundle-apply'
+      - '.github/workflows/bundle.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: bundle builder tests
+        run: python3 -m unittest discover -s tooling/bundle/tests -v
+      - name: public scan
+        run: sh tooling/bin/public-scan

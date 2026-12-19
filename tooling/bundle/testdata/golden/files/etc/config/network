@@ -1,0 +1,35 @@
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	option ipaddr '127.0.0.1'
+	option netmask '255.0.0.0'
+
+config globals 'globals'
+	option packet_steering '1'
+
+config device 'br_lan'
+	option name 'br-lan'
+	option type 'bridge'
+	list ports 'lan1'
+	list ports 'lan2'
+
+config interface 'lan'
+	option device 'br-lan'
+	option proto 'static'
+	option ipaddr '192.168.77.1'
+	option netmask '255.255.255.0'
+
+config device 'wan_dev'
+	option name 'wan'
+	option macaddr '02:00:00:00:00:01'
+
+config interface 'wan'
+	option device 'wan'
+	option proto 'dhcp'
+	option metric '100'
+
+config route 'lan_route0'
+	option interface 'lan'
+	option target '192.168.88.0'
+	option netmask '255.255.255.0'
+	option gateway '192.168.77.152'

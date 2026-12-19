@@ -16,6 +16,7 @@ on:
       - 'Makefile'
       - 'tooling/templates/wrt-dns/**'
       - 'tooling/templates/wrt-priority-v2/**'
+      - 'tooling/bundle/testdata/golden/**'
       - '.github/workflows/go.yml'
       - '.github/scripts/**'
   pull_request:
@@ -28,6 +29,7 @@ on:
       - 'Makefile'
       - 'tooling/templates/wrt-dns/**'
       - 'tooling/templates/wrt-priority-v2/**'
+      - 'tooling/bundle/testdata/golden/**'
       - '.github/workflows/go.yml'
       - '.github/scripts/**'
   workflow_dispatch:

@@ -1,0 +1,98 @@
+# wrt-bundle: per-router bundle builder
+
+Builds one archive from a private router spec and private secret files, checks it, and
+collects identity files from a running router. Python 3 standard library only. Design and
+invariants: [docs/plans/bundle.md](../../docs/plans/bundle.md),
+[bundle-invariants.md](../../docs/plans/bundle-invariants.md). The on-router side
+(`wrt-bundle-apply`, `wrt-vpn-early`) is described in [image/README.md](../../image/README.md).
+
+    tooling/bundle/wrt-bundle build --spec lab1.json --secrets-dir secrets/ [--carry-over id.tgz] --out DIR_OR_FILE
+    tooling/bundle/wrt-bundle check bundle-lab1-img-0.1.3-2026-12-19.1.tar.gz
+    tooling/bundle/wrt-bundle collect-identity lab1 --out lab1-identity.tgz
+
+| Command | What it does |
+| --- | --- |
+| `build` | Validates the spec (`spec.schema.json`), resolves every `*_file` below `--secrets-dir`, renders the files, adds `bundle-info`, `bundle-files` and `enabled-services`, writes the archive. Prints the member list and the content sha256 only. With a directory for `--out` the file is named `bundle-<router>-<image>-<serial>.tar.gz`. Output is written to an exclusively created mode-600 temporary file and renamed; an existing output is refused unless `--force`. |
+| `check` | Reads an archive, verifies the canonical member rules, the allowed path list, `bundle-info`, the content hash, the member list file, the gzip header and unresolved placeholders. Never prints file contents. |
+| `collect-identity` | Runs `ssh <router>` (an ssh host alias) to copy `/etc/tailscale/` and the dropbear host keys into a mode-600 archive for `identity: keep` bundles (`--carry-over`). |
+
+Secrets: the builder never writes a secret value to stdout, stderr or logs; errors name the
+field path and the problem only. Secret files must be regular files (no symlinks) inside
+`--secrets-dir`, mode 600, ASCII, at most 16 KiB, and are checked against the expected shape
+(UUID, Wi-Fi key of 8-63 printable characters, SSH key, `authorized_keys` lines, `known_hosts`
+lines, crypt hash, Tailscale auth key).
+
+Determinism: the same spec and secrets give the same bytes. Members are sorted, ustar, owner
+0:0, mode 0600 or 0644, mtime taken from `serial` (that date at 00:00 UTC plus N seconds),
+gzip header without time stamp and file name. The compressed bytes depend on the zlib of the
+Python in use; compare archives built with one toolchain (or compare `content_sha256`).
+
+## Router spec
+
+JSON; unknown keys are rejected. Values are checked by regex (addresses, MAC, ports, names);
+anything with quotes, newlines or shell metacharacters is refused, never escaped. All `*_file`
+values are relative paths below `--secrets-dir`. Golden examples:
+[testdata/spec.json](testdata/spec.json) (full) and [testdata/spec-minimal.json](testdata/spec-minimal.json)
+(management only).
+
+| Key | Meaning |
+| --- | --- |
+| `router.id`, `router.hostname` (required) | id `[a-z0-9-]`, written to `bundle-info`; hostname. The time zone is a fleet-wide image rule (`MSK-3`), not a field. |
+| `serial` (required) | `YYYY-MM-DD.N`; the operator bumps it for every bundle; drives all time stamps. |
+| `image` (required), `image_min` | Image tag the bundle is built for (`img-X.Y.Z`); `wrt-bundle-apply` refuses an older image than `image_min` (default `image`). |
+| `identity` | `keep` (default; optional `--carry-over` archive) or `fresh` (new host keys and a new Tailscale login with `tailscale.auth_key_file`, which is then required). |
+| `authorized_keys_file` (required), `root_password_file` | Operator key (mode 600 `authorized_keys`); crypt hash for `root` (omitted: password unchanged). |
+| `wan` | `proto` `dhcp` or `pppoe` (+ `pppoe_username_file`, `pppoe_password_file`), `device` (default `wan`), `macaddr`, `metric`. |
+| `lan` (required) | `ipaddr`, `netmask`, `ports` (default `lan1`, `lan2`), `dhcp` {`start`, `limit`, `leasetime`}, `static_leases` [{`name`, `mac`, `ip`}], `routes` [{`target`, `netmask`, `gateway`}]. |
+| `modem` | `proto` `qmi` (`device` `/dev/cdc-wdmN`, `apn_file`) or `dhcp` (HiLink, `device` a netdev name), `metric`. Joins the firewall `wan` zone. |
+| `wifi.2g`, `wifi.5g` | `path` (the radio's hardware path: `uci get wireless.radioN.path`), `ssid`, `key_file`, `encryption` (default `psk2`), `channel`, `htmode`, `country` (default `RU`), `disabled`, `device`. |
+| `relay` (required) | `host`, `port` (sshd, default 22), `remote_user`, `remote_port`, `route` (`wan`), `key_file`, `known_hosts_file`; `socks` {`remote_user` `<id>-socks`, `key_file`, `known_hosts_file`, `local_port`} adds `utri-ssh`. `reverse_ssh` is always enabled (B6). |
+| `hub` | `ipv4`, `tailnet_ipv4`, REALITY `public_key`, `short_id`, `sni`, `vision_uuid_file`, `ts_nano_uuid_file`, optional `ts_nano_encryption_file`, `vision_port`, `ts_nano_port`, `xhttp` {`enabled`, `port`, `path`}. Renders Xray, `wrt-priority.json`, `wrt-capture.conf` and the `wrt-endpoint` files. |
+| `tailscale` | Enrolment: `identity: keep` needs a `--carry-over` archive containing `etc/tailscale/tailscaled.state`; `identity: fresh` needs `auth_key_file`. `port`, `auth_key_file`, `hostname`, `exit_node` (adds the `ts-exit` path and the cron line), `force_derp`, `accept_routes`, `advertise_exit_node`, `advertise_routes`. Needs `hub`. |
+| `paths.order` | Order of `ts-exit`, `proxy-welcome`, `ts-nano`, `utri-ssh` (default: ts-exit if any, then the others in that order). The first path is the initial `priority-tcp` selector. |
+| `capture` | `src_exclude_v4`, `health_mode` (`local` default, or `e2e`). |
+| `dns` | `profile` `standard` (the `wrt-dns` template) with `overrides` {`rescue_allowed`, `rescue`}; also writes the dnsmasq options. |
+| `extra_nft` | Named snippets: `tailscale-mss`, `camera-wan-only` (with `ip`, which is also added to the capture `src_exclude_v4`). `force-derp` follows `tailscale.force_derp`. |
+| (no `services` key) | `enabled-services` is always derived from the sections, by one table: `relay` -> `reverse_ssh`; `hub` -> `xray`, `wrt-priority2`, `wrt-dns-vpn-endpoint`; `tailscale` -> `tailscale`, `xray-ts` (+ `wrt-ts-exit` when `exit_node` is set); `capture` -> `wrt-capture` (`wrt-capture.conf` only with the section); `dns` -> `wrt-dns`. **SOCKS owner:** with a hub, `wrt-priority2` starts `ssh -D` on demand and `utri-socks` stays disabled (no `utri-socks.conf`; the key files and the controller's `utri` block are rendered); without a hub, `relay.socks` implies `utri-socks`. Sections that need others are validated (`tailscale`, `capture`, `paths` need `hub`); `ts-exit` and `ts-nano` paths exist only with `tailscale` (`ts-exit` also needs `exit_node`), and `paths.order` naming an unavailable path is an error. |
+
+Generated whole (not patched): `network`, `dhcp`, `system`, `dropbear`, `firewall` (OpenWrt
+default plus the `tailscale` zone; not the image's `wrt_vpn_wan_ssh` rule), `reverse_ssh`,
+`tailscale` (settings and a `prefs` section read by `wrt-vpn-services`), `wireless`; plus
+`/etc/xray/config.json`, `/etc/wrt-endpoint/{target,template.json,address}`,
+`/etc/xray-ts/config.json`, `/etc/wrt-priority.json`, `/etc/wrt-capture.conf`,
+`/etc/wrt-dns.json`, `/etc/utri-socks.conf` and the SSH key files. Templates are under
+[templates/](templates/); fleet files reused as profiles come from `tooling/templates/`.
+IPv6 on the WAN is out of scope for v1 (no `wan6`). Static WAN is out of scope.
+
+## Delivery
+
+All three paths end in the same boot sequence (`wrt-vpn-early`, `wrt-vpn-services`). The file
+name carries the router id and the image tag; check it against the label on the router.
+
+1. **Remote, clean (`sysupgrade -n -f`)** - flash the image the file name names together with
+   the bundle: `scp -O bundle-<router>-<image>-<serial>.tar.gz <router>:/tmp/b.tgz`, then
+   `sysupgrade -n -f /tmp/b.tgz <image>.bin`. No backup, journal or confirm timer. Use the ops
+   tool `wrt-upgrade`, which refuses a bundle for another router.
+2. **On site (LuCI)** - flash the named image, set up the router with the setup Wi-Fi, then
+   System, Backup / Flash Firmware, "Restore backup" with the bundle, reboot. LuCI has no target
+   check; compare the file name with the label on the router.
+3. **Running router** - `scp -O bundle.tar.gz <router>:/tmp/b.tgz`, then
+   `ssh <router> wrt-bundle-apply /tmp/b.tgz` (`--force-router` for the first bundle on a router
+   without `bundle-info`). The router validates, backs up, stages and reboots. Verify management
+   (Tailscale SSH and the relay), then `ssh <router> wrt-bundle-apply --confirm` within 10
+   minutes; otherwise the previous bundle is restored and the router reboots once.
+   `wrt-bundle-apply --rollback` restores the last backup on demand.
+
+A bundle is plain (not encrypted): handle it like a secret file (mode 600, `vault/`, secure
+transfer).
+
+## Tests
+
+    python3 -m unittest discover -s tooling/bundle/tests
+
+Covers schema validation, rendering, golden files (`testdata/golden`; regenerate with
+`WRT_BUNDLE_UPDATE_GOLDEN=1` and review the diff), placeholders, dependency table, determinism,
+secrets never in output, the path list shared with `wrt-bundle-apply`, carry-over and
+`collect-identity` (with a fake `ssh`). Fake secrets are created by `testdata/make-secrets` at
+run time; none is committed. `image/tests/run-tests` applies a golden bundle in an OpenWrt
+rootfs container.

@@ -1,0 +1,14 @@
+# Included in inet fw4. MSS clamps for a router acting as a Tailscale exit node.
+# They live in fw4's table so they survive wrt-capture fail-open.
+chain ts_mss_forward {
+    type filter hook forward priority mangle; policy accept;
+    oifname "tailscale0" tcp flags syn tcp option maxseg size set 1240
+    iifname "tailscale0" tcp flags syn tcp option maxseg size set 1240
+}
+
+# fw4's postrouting mtu_fix raises MSS back to the WAN MTU after the forward
+# clamp; re-clamp exit-node traffic after it (priority 151).
+chain ts_mss_postrouting {
+    type filter hook postrouting priority 151; policy accept;
+    iifname "tailscale0" tcp flags syn tcp option maxseg size set 1240 counter
+}

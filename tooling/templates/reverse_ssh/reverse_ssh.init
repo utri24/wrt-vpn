@@ -12,12 +12,14 @@ DEFAULT_KEY=/root/.ssh/id_rsa
 DEFAULT_LOCAL_HOST=127.0.0.1
 DEFAULT_LOCAL_PORT=22
 DEFAULT_REMOTE_USER=owrt
+DEFAULT_SSH_PORT=22
 BACKOFF_BIN=/usr/local/sbin/reverse-ssh-backoff
 
 # Route of a relay section (option `route`):
 #   wan        direct ssh -R over the WAN default route to the relay's public sshd
 #              (pinned host key in /etc/ssh/utri-control/known_hosts, ed25519 only).
 #   tailscale  ssh bound to tailscale0 through reverse-ssh-backoff, to a tailnet address.
+# `option port` is the relay's sshd port (default 22, passed as -p; `wan` only).
 # No default address or interface is built in. A section without `route` is
 # treated conservatively: it is a tailscale section only if it names
 # bind_interface 'tailscale0' (the behaviour of sections written before this
@@ -25,13 +27,14 @@ BACKOFF_BIN=/usr/local/sbin/reverse-ssh-backoff
 # the WAN by accident. Set `route` explicitly in new configs.
 start_relay() {
     local section="$1"
-    local enabled host key local_host local_port remote_port remote_user bind_interface route
+    local enabled host key local_host local_port remote_port remote_user bind_interface route ssh_port
     config_get_bool enabled "$section" enabled 1
     [ "$enabled" -eq 1 ] || return 0
     config_get host "$section" host
     config_get remote_port "$section" remote_port
     config_get bind_interface "$section" bind_interface
     config_get route "$section" route
+    config_get ssh_port "$section" port "$DEFAULT_SSH_PORT"
     config_get remote_user "$section" remote_user "$DEFAULT_REMOTE_USER"
     config_get key "$section" key "$DEFAULT_KEY"
     config_get local_host "$section" local_host "$DEFAULT_LOCAL_HOST"
@@ -54,7 +57,7 @@ start_relay() {
             -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 \
             -o UserKnownHostsFile=/etc/ssh/utri-control/known_hosts \
             -o ConnectTimeout=10 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
-            -R "127.0.0.1:${remote_port}:${local_host}:${local_port}" "${remote_user}@${host}"
+            -p "$ssh_port" -R "127.0.0.1:${remote_port}:${local_host}:${local_port}" "${remote_user}@${host}"
         procd_set_param stderr 1
         procd_set_param respawn 3600 15 0
         procd_close_instance
