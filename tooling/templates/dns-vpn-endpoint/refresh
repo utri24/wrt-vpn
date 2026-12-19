@@ -1,0 +1,230 @@
+#!/bin/sh
+# Called by procd every 60 s and synchronously by /usr/local/sbin/wrt-endpoint-push.
+#
+# Candidate source: $BASE/address.next, an IPv4 pushed by the hub (source=push).
+# There is no DNS fallback since 2026-12-14 (issue #14): The hub IP is no
+# longer published under any hostname.
+# Every candidate is validated before the running config is touched: a TLS
+# handshake to the candidate on 443 and 8443 with SNI $COVER must present a
+# publicly valid certificate for $COVER. The hub's REALITY inbounds relay
+# unauthenticated handshakes to that site, so a hijacked or wrong address fails.
+# The running config keeps the last validated address. WRT_ENDPOINT_ROOT exists
+# for tests only.
+set -u
+umask 077
+R=${WRT_ENDPOINT_ROOT:-}
+BASE=$R/etc/wrt-endpoint
+XRAY=$R/usr/bin/xray
+COVER=${WRT_ENDPOINT_COVER:-www.example.com}
+# target: <config path> <service> [listener ports to await after restart]
+read -r config service ready_ports < "$BASE/target" || exit 1
+ready_ports=${ready_ports:-1085 1086}
+case "$ready_ports" in *[!0-9\ ]*) exit 2 ;; esac
+case "$config:$service" in
+ /etc/xray/config.json:xray|/etc/wrt-split/xray.json:wrt-split) ;;
+ *) exit 2 ;;
+esac
+config="$R$config"
+mkdir -p "$R/tmp/wrt-resilience"
+exec 7>"$R/tmp/wrt-resilience/endpoint.lock"
+flock -n 7 || exit 75
+
+pending="$BASE/previous.json"
+# Xray 26.11.9 infers the format from the extension, so the candidate must
+# end in .json.
+candidate="${config%.json}.dns-next.json"
+# Mirror the active address into the optional fw4 set (no-op when absent).
+sync_nft() {
+ [ -x "$R/usr/local/sbin/wrt-endpoint-nft-sync" ] && "$R/usr/local/sbin/wrt-endpoint-nft-sync" >/dev/null 2>&1
+ return 0
+}
+restore() {
+ [ -f "$pending" ] || return 0
+ cp "$pending" "$candidate" && mv "$candidate" "$config" &&
+  "$R/etc/init.d/$service" restart && cp "$BASE/previous-address" "$BASE/address" && rm -f "$pending"
+ rc=$?
+ [ "$rc" -ne 0 ] || sync_nft
+ return "$rc"
+}
+restore || exit 1
+
+# Print valid public-ish IPv4 addresses from stdin (max 4, unique).
+filter_ips() {
+ awk -F. '
+  NF==4 && $0 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {
+   for (i=1;i<=4;i++) if ($i>255) next
+   if ($1==0 || $1==10 || $1==127 || $1>=224 || ($1==100 && $2>=64 && $2<=127) ||
+       ($1==169 && $2==254) || ($1==172 && $2>=16 && $2<=31) || ($1==192 && $2==168)) next
+   if (!seen[$0]++) { print; if (++count == 4) exit }
+  }'
+}
+
+current=
+[ -s "$BASE/address" ] && current=$(head -n 1 "$BASE/address" | tr -d ' \r')
+
+source=
+addresses=
+if [ -f "$BASE/address.next" ]; then
+ source=push
+ addresses=$(head -n 1 "$BASE/address.next" | tr -d ' \r' | filter_ips)
+ if [ -z "$addresses" ]; then
+  logger -t wrt-dns-vpn-endpoint "rejected $(head -n 1 "$BASE/address.next" | tr -dc '0-9.' | cut -c1-15) reason=invalid-address"
+  rm -f "$BASE/address.next"
+  exit 1
+ fi
+ if [ "$addresses" = "$current" ]; then
+  # The hub confirmed the active address: refresh its age, nothing to apply.
+  touch "$BASE/address"
+  rm -f "$BASE/address.next"
+  sync_nft
+  logger -t wrt-dns-vpn-endpoint "confirmed $addresses"
+  exit 0
+ fi
+else
+ exit 0
+fi
+
+validate_endpoint() {
+ for port in 443 8443; do
+  code=$(curl -4 -sS --noproxy '*' --resolve "$COVER:$port:$1" --connect-timeout 4 --max-time 7 \
+   -o /dev/null -w '%{http_code}' "https://$COVER:$port/") || return 1
+  [ "$code" != 000 ] || return 1
+ done
+}
+
+# Called when no candidate was applied; a rejected push must not linger.
+finish_failed() {
+ [ "$source" = push ] && rm -f "$BASE/address.next"
+ exit 1
+}
+
+V2=$R/usr/bin/wrt-priority2
+VISION_TAG=${WRT_ENDPOINT_VISION_TAG:-proxy-welcome}
+# A wrt-priority2 daemon that owns the balancer: the init service, or any
+# wrt-priority2 process started without --shadow.
+v2_active() {
+ [ -x "$V2" ] || return 1
+ [ -x "$R/etc/init.d/wrt-priority2" ] && "$R/etc/init.d/wrt-priority2" running >/dev/null 2>&1 && return 0
+ for p in $(pidof wrt-priority2 2>/dev/null); do
+  [ -r "$R/proc/$p/cmdline" ] || continue
+  tr '\0' ' ' < "$R/proc/$p/cmdline" | grep -q -- '--shadow' || return 0
+ done
+ return 1
+}
+# "class=<c> reason=<r>" from probe JSON on stdin: standalone prints
+# "class": "ok"; the daemon returns the raw observation with "Class": <n>.
+probe_fields() {
+ awk '
+  function grab(line, key,   s) {
+   if (!match(line, "\"" key "\": *(\"[^\"]*\"|[0-9]+)")) return ""
+   s = substr(line, RSTART, RLENGTH); sub(/^"[^"]*": */, "", s); gsub(/"/, "", s); return s
+  }
+  { c = grab($0, "class"); if (c == "") c = grab($0, "Class"); if (c != "") cls = c
+    r = grab($0, "reason"); if (r == "") r = grab($0, "Reason"); if (r != "") rsn = r }
+  END {
+   split("ok path target local unknown", n, " ")
+   if (cls ~ /^[0-9]+$/) cls = ((cls + 1) in n) ? n[cls + 1] : "invalid"
+   gsub(/[^a-z-]/, "", cls); gsub(/[^A-Za-z0-9_.:-]/, "-", rsn)
+   printf "class=%s reason=%s", (cls == "" ? "unknown" : cls), (rsn == "" ? "-" : substr(rsn, 1, 60))
+  }'
+}
+# After a swap: re-score the paths and report the Vision class to the pusher
+# (#16). Stdout of this script is the push protocol: one line
+#   VISION path=<tag> class=<c> reason=<r> source=<daemon|standalone>
+# The probe only reports; it never rolls the swap back.
+post_swap() {
+ if v2_active; then
+  "$V2" endpoint-changed >/dev/null 2>&1
+  # endpoint-changed restarts the generation: a manual probe can briefly
+  # answer "generation changed" or "already in flight"; retry a few times.
+  tries=0
+  while [ "$tries" -lt 4 ]; do
+   out=$("$V2" probe "$VISION_TAG" --json --timeout 30s 2>/dev/null) && [ -n "$out" ] && break
+   out=
+   tries=$((tries+1))
+   sleep 4
+  done
+  if [ -n "$out" ]; then
+   echo "VISION path=$VISION_TAG $(printf '%s\n' "$out" | probe_fields) source=daemon"
+   return 0
+  fi
+ else
+  # Re-score the v1 balancer paths now instead of waiting for the next cycle.
+  [ -x "$R/usr/local/sbin/wrt-priority" ] && "$R/usr/local/sbin/wrt-priority" once >/dev/null 2>&1 &
+ fi
+ # No daemon answer (v1 or shadow router with the v2 binary): a standalone
+ # probe through the probe inbound reports the class without touching the balancer.
+ [ -x "$V2" ] || return 0
+ out=$("$V2" probe "$VISION_TAG" --standalone --json 2>/dev/null)
+ [ -n "$out" ] && echo "VISION path=$VISION_TAG $(printf '%s\n' "$out" | probe_fields) source=standalone"
+ return 0
+}
+
+reason=validation-failed
+for address in $addresses; do
+ if ! validate_endpoint "$address"; then
+  logger -t wrt-dns-vpn-endpoint "rejected $address reason=endpoint-validation source=$source"
+  continue
+ fi
+ sed "s/@WELCOME_IPV4@/$address/g" "$BASE/template.json" > "$candidate" || finish_failed
+ # Validate non-TUN services before touching the production process.
+ if [ "$service" != wrt-split ]; then
+  if ! "$XRAY" run -test -format json -config "$candidate" >/dev/null 2>&1; then
+   rm -f "$candidate"
+   logger -t wrt-dns-vpn-endpoint "rejected $address reason=xray-test source=$source"
+   continue
+  fi
+ fi
+ if [ -s "$BASE/address" ]; then
+  cp "$BASE/address" "$BASE/previous-address" || finish_failed
+ else
+  : > "$BASE/previous-address"
+ fi
+ cp "$config" "$pending.new" && mv "$pending.new" "$pending" || finish_failed
+ # Xray's config test opens the TUN device. Release the production device
+ # after saving rollback material so the test cannot contend with it, and wait
+ # for tun0 to disappear before testing.
+ if [ "$service" = wrt-split ]; then
+  if ! "$R/etc/init.d/$service" stop; then
+   restore
+   finish_failed
+  fi
+  stop_wait=0
+  while [ -d /sys/class/net/tun0 ] && [ "$stop_wait" -lt 15 ]; do
+   stop_wait=$((stop_wait+1))
+   sleep 1
+  done
+  if ! "$XRAY" run -test -format json -config "$candidate" >/dev/null 2>&1; then
+   rm -f "$candidate"
+   logger -t wrt-dns-vpn-endpoint "rejected $address reason=xray-test source=$source"
+   restore
+   finish_failed
+  fi
+ fi
+ if mv "$candidate" "$config" && "$R/etc/init.d/$service" restart; then
+  attempts=0
+  listeners_ready() {
+   listening=$(netstat -lnt)
+   for p in $ready_ports; do
+    printf '%s\n' "$listening" | grep -Eq "127\\.0\\.0\\.1:$p[[:space:]]" || return 1
+   done
+  }
+  until listeners_ready; do
+   attempts=$((attempts+1))
+   [ "$attempts" -lt 8 ] || break
+   sleep 1
+  done
+  if [ "$attempts" -lt 8 ]; then
+   printf '%s\n' "$address" > "$BASE/address.new" && mv "$BASE/address.new" "$BASE/address" || exit 1
+   rm -f "$pending" "$BASE/address.next"
+   sync_nft
+   logger -t wrt-dns-vpn-endpoint "applied $address source=$source"
+   post_swap
+   exit 0
+  fi
+ fi
+ logger -t wrt-dns-vpn-endpoint "rejected $address reason=service-not-ready source=$source"
+ restore || exit 1
+ finish_failed
+done
+finish_failed

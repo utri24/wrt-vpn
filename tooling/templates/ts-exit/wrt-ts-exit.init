@@ -1,0 +1,89 @@
+#!/bin/sh /etc/rc.common
+# ts-exit: policy routing for the Tailscale exit-node path (issues #26, #38).
+#
+# Only sockets carrying MARK (set by the Xray `ts-exit` freedom outbound via
+# streamSettings.sockopt.mark) use Tailscale's exit-node default in table 52.
+# Everything else (Xray's own legs, utri-socks, reverse SSH, LAN) skips
+# Tailscale's catch-all rule and keeps using the main table.
+#
+# netifd flushes all ip rules when it loads its config for the first time.
+# The network init (START=20) only hands netifd to procd, so on slow routers
+# that flush happens after later init scripts have run (measured on lab3:
+# rules added at S79, uptime 41.6 s, flushed within 3 s). start() therefore
+# waits until netifd answers on ubus (it answers only after its first config
+# load) and then adds the rules. START=79 keeps it just before tailscale
+# (START=80). The rules can still vanish later (network restart, unknown
+# causes), so `ensure` re-adds them idempotently; it is called from the
+# tailscale init, an iface-up hotplug hook and a root cron line (README.md).
+#
+# Rule 5261 is a persistent fail-closed rule: marked traffic never leaks to the
+# WAN when table 52 has no exit-node default.
+#
+# Priorities assume Tailscale's stock rules at 5210-5270 (prod-a, lab1).
+# Routers with custom numbering (lab2) override them in /etc/wrt-ts-exit.conf:
+# P_TAILNET P_MARKED P_UNREACH P_SKIP SKIP_TARGET.
+
+START=79
+STOP=90
+
+extra_command "ensure" "Re-add missing ts-exit rules"
+
+MARK=0x4000000/0x4000000
+P_TAILNET=5255
+P_MARKED=5260
+P_UNREACH=5261
+P_SKIP=5265
+SKIP_TARGET=32766
+
+[ -r /etc/wrt-ts-exit.conf ] && . /etc/wrt-ts-exit.conf
+
+del_rules() {
+	for p in $P_TAILNET $P_MARKED $P_UNREACH $P_SKIP; do
+		while ip rule del priority "$p" 2>/dev/null; do :; done
+	done
+}
+
+add_rules() {
+	ip rule add priority $P_TAILNET to 100.64.0.0/10 lookup 52
+	ip rule add priority $P_MARKED fwmark $MARK lookup 52
+	ip rule add priority $P_UNREACH fwmark $MARK unreachable
+	ip rule add priority $P_SKIP not fwmark $MARK goto $SKIP_TARGET
+}
+
+wait_netifd() {
+	# wait_for returns once netifd registered the object; the status call
+	# returns only after netifd is back in its event loop, i.e. after the
+	# first config load and its rule flush.
+	if ubus -t 60 wait_for network.interface.loopback >/dev/null 2>&1 &&
+	   ubus -t 15 call network.interface.loopback status >/dev/null 2>&1; then
+		return 0
+	fi
+	logger -t wrt-ts-exit "netifd not ready after 75 s; adding rules anyway (cron/hotplug ensure will repair)"
+}
+
+start() {
+	wait_netifd
+	del_rules
+	add_rules
+}
+
+stop() {
+	del_rules
+}
+
+ensure() {
+	local rules missing=""
+	rules="$(ip rule show 2>/dev/null)"
+	for p in $P_TAILNET $P_MARKED $P_UNREACH $P_SKIP; do
+		case "
+$rules" in
+		*"
+$p:"*) ;;
+		*) missing="$missing $p" ;;
+		esac
+	done
+	[ -n "$missing" ] || return 0
+	logger -t wrt-ts-exit "ip rules missing:$missing; reinstalling"
+	del_rules
+	add_rules
+}

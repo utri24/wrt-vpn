@@ -1,0 +1,6 @@
+dist/
+*.out
+coverage*
+*.test
+vault/
+.public-denylist

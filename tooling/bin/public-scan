@@ -1,0 +1,49 @@
+#!/bin/sh
+# Scan the tracked tree for identifiers that must not appear in this public
+# repository. Exit 1 on any match.
+#
+# Patterns come from two places:
+#   - built-in generic checks below (UUIDs, private keys, Tailscale auth keys);
+#   - .public-denylist at the repo root: untracked and git-ignored, one
+#     extended regex per line (blank lines and lines starting with # are
+#     ignored). It holds the real identifiers, so it must never be committed.
+#
+# Usage: tooling/bin/public-scan   (run from anywhere inside the repo)
+set -eu
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+self=tooling/bin/public-scan
+status=0
+
+builtin='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}
+-----BEGIN [A-Z ]*PRIVATE KEY
+tskey-'
+
+list=$(mktemp)
+pats=$(mktemp)
+trap 'rm -f "$list" "$pats"' EXIT INT TERM
+git ls-files | grep -vxF "$self" > "$list"
+printf '%s\n' "$builtin" > "$pats"
+
+if [ -f .public-denylist ]; then
+	grep -vE '^[[:space:]]*(#|$)' .public-denylist >> "$pats" || true
+else
+	echo "public-scan: warning: .public-denylist is missing, running generic checks only" >&2
+fi
+
+# Content scan: -i so that case variants are caught as well.
+while IFS= read -r f; do
+	[ -f "$f" ] || continue
+	if grep -InHiE -f "$pats" -- "$f"; then status=1; fi
+done < "$list"
+
+# File names are scanned too.
+if grep -iE -f "$pats" "$list" | sed 's/^/filename: /'; then
+	if grep -qiE -f "$pats" "$list"; then status=1; fi
+fi
+
+if [ "$status" -ne 0 ]; then
+	echo "public-scan: FAILED (matches above)" >&2
+	exit 1
+fi
+echo "public-scan: clean"

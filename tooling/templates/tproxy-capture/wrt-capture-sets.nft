@@ -1,0 +1,25 @@
+# /etc/wrt-capture-sets.nft: sets of the TPROXY capture table (issue #30).
+# Identical on all routers. Router-specific exclusions (src_exclude_*) are empty
+# here and filled by wrt-capture from /etc/wrt-capture.conf; the RU sets are
+# filled by load-ru-prefixes; endpoint_v4 from the hub-pushed address.
+# The chains are loaded last, from wrt-capture-chains.nft, so nothing is
+# redirected until every set is complete.
+table inet split {
+    set ru_v4          { type ipv4_addr; flags interval; auto-merge; }
+    set ru_outside_v4  { type ipv4_addr; flags interval; auto-merge; }
+    set endpoint_v4    { type ipv4_addr; flags timeout; timeout 1h; }
+    set src_exclude_v4  { type ipv4_addr; flags interval; auto-merge; }
+    set src_exclude_mac { type ether_addr; }
+    set management_v4 {
+        type ipv4_addr
+        elements = { 203.0.113.11, 203.0.113.10 }
+    }
+    set lan_exclude_v4 {
+        type ipv4_addr; flags interval; auto-merge
+        elements = {
+            0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+            169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16,
+            224.0.0.0/4, 240.0.0.0/4
+        }
+    }
+}

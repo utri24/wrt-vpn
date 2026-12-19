@@ -1,0 +1,40 @@
+#!/bin/sh
+# wrt-linkmon: one measurement of the uplink per run, one CSV row per target.
+# Direct WAN only (router-originated traffic is not captured). About 9 MB per run.
+# Columns: epoch,target,kind,ok,fail,min_ms,med_ms,max_ms,bytes,seconds,mbit
+D=/root/linkmon; L=$D/log.csv; mkdir -p $D
+[ -f $L ] || echo "epoch,target,kind,ok,fail,min_ms,med_ms,max_ms,bytes,seconds,mbit" > $L
+# stop growing past about 1 MB
+[ "$(wc -c < $L)" -gt 1000000 ] && exit 0
+now=$(date +%s)
+HUB=$(cat /etc/wrt-endpoint/address 2>/dev/null)
+conn() { # name url
+  s=""; f=0
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    t=$(curl -s -o /dev/null --connect-timeout 3 -m 4 -w '%{time_connect}' "$2" 2>/dev/null)
+    case "$t" in 0.000000|"") f=$((f+1));; *) s="$s $t";; esac
+  done
+  echo "$s" | tr ' ' '\n' | grep . | sort -n | awk -v f=$f -v n="$1" -v e=$now '
+    {a[NR]=$1} END{ if(NR) printf "%s,%s,connect,%d,%d,%.0f,%.0f,%.0f,,,\n", e,n,NR,f,a[1]*1000,a[int((NR+1)/2)]*1000,a[NR]*1000;
+                    else   printf "%s,%s,connect,0,%d,,,,,,\n", e,n,f }' >> $L
+}
+dl() { # name url [curl args]: first 2 MiB
+  r=$(curl -s -o /dev/null -m 20 --connect-timeout 5 $3 -r 0-2097151 -w '%{http_code} %{size_download} %{time_total}' "$2" 2>/dev/null)
+  echo "$r" | awk -v n="$1" -v e=$now '{ok=($1==200||$1==206)&&$2>0; printf "%s,%s,download,%d,%d,,,,%d,%.2f,%.2f\n", e,n,ok,!ok,$2,$3,($3>0?$2*8/$3/1000000:0)}' >> $L
+}
+conn ya.ru https://ya.ru/
+conn selectel-ru https://speedtest.selectel.ru/
+conn cloudflare https://speed.cloudflare.com/
+[ -n "$HUB" ] && conn hub "https://$HUB:443/"
+conn utri-de https://203.0.113.10:8080/
+dl selectel-ru https://speedtest.selectel.ru/10MB
+dl cloudflare "https://speed.cloudflare.com/__down?bytes=2097152"
+# through the VPN paths, by the controller's probe inbounds if the shell controller's config is there
+if [ -f /etc/wrt-priority.conf ]; then
+  . /etc/wrt-priority.conf
+  i=0
+  for t in $TCP_TAGS; do
+    dl "via-$t" "https://speed.cloudflare.com/__down?bytes=2097152" "-x http://127.0.0.1:$((TCP_PORT_BASE + i))"
+    i=$((i + 1))
+  done
+fi

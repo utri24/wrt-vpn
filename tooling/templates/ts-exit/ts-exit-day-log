@@ -1,0 +1,16 @@
+#!/bin/sh
+# Appends one status line per run to /tmp/ts-exit-day.log (RAM only).
+# Run from cron every 10 minutes during the ts-exit trial (issue #26).
+# Tag-agnostic: scores come from the tags in /etc/wrt-priority.conf.
+S=/tmp/wrt-priority
+L=/tmp/ts-exit-day.log
+TCP_TAGS=; UDP_TAGS=
+. /etc/wrt-priority.conf 2>/dev/null
+path=$(tailscale ping --c 1 --timeout 3s 100.64.0.1 2>/dev/null | tail -1 | sed 's/.* via //; s/ in .*//')
+rx=$(cat /sys/class/net/tailscale0/statistics/rx_bytes)
+tx=$(cat /sys/class/net/tailscale0/statistics/tx_bytes)
+sc=
+for t in $TCP_TAGS; do sc="$sc tcp:$t=$(cat $S/tcp-$t 2>/dev/null)"; done
+for t in $UDP_TAGS; do sc="$sc udp:$t=$(cat $S/udp-$t 2>/dev/null)"; done
+echo "$(date '+%F %T') tcp=$(cat $S/tcp.selected) udp=$(cat $S/udp.selected) sc[${sc# }] ts=$path ts0rx=$rx ts0tx=$tx load=$(cut -d' ' -f1 /proc/loadavg) memavail=$(awk '/MemAvailable/{print int($2/1024)"M"}' /proc/meminfo) exitnode=$(tailscale debug prefs 2>/dev/null | grep -c '"ExitNodeID": "n')" >> $L
+tail -n 400 $L > $L.tmp && mv $L.tmp $L

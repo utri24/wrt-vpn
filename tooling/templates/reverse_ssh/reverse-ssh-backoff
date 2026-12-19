@@ -1,0 +1,22 @@
+#!/bin/sh
+set -u
+SSH_BIN=$1; KEY=$2; BIND_INTERFACE=$3; REMOTE_PORT=$4; REMOTE_USER=$5; HOST=$6
+INITIAL_DELAY=15; MAX_DELAY=900; HEALTHY_RESET=600; failures=0; child_pid=
+stop_child() { [ -n "$child_pid" ] && kill "$child_pid" 2>/dev/null || true; [ -n "$child_pid" ] && wait "$child_pid" 2>/dev/null || true; exit 0; }
+trap stop_child INT TERM
+delay_for() {
+    value=$INITIAL_DELAY; count=$1
+    while [ "$count" -gt 1 ] && [ "$value" -lt "$MAX_DELAY" ]; do value=$((value * 2)); [ "$value" -le "$MAX_DELAY" ] || value=$MAX_DELAY; count=$((count - 1)); done
+    random=$(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -d ' ' || true)
+    spread=$((value / 5)); [ -n "$random" ] && [ "$spread" -gt 0 ] && value=$((value - spread + random % (spread * 2 + 1)))
+    printf '%s\n' "$value"
+}
+while true; do
+    started=$(date +%s)
+    "$SSH_BIN" -N -T -i "$KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=2 -o BindInterface="$BIND_INTERFACE" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -R "127.0.0.1:${REMOTE_PORT}:127.0.0.1:22" "${REMOTE_USER}@${HOST}" &
+    child_pid=$!; wait "$child_pid"; child_pid=
+    ended=$(date +%s); runtime=$((ended - started)); [ "$runtime" -ge "$HEALTHY_RESET" ] && failures=0
+    failures=$((failures + 1)); delay=$(delay_for "$failures")
+    logger -t reverse_ssh "${HOST}:${REMOTE_PORT} exited after ${runtime}s; retry ${failures} in ${delay}s"
+    sleep "$delay"
+done

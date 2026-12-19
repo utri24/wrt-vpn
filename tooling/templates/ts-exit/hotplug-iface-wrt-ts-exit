@@ -1,0 +1,7 @@
+#!/bin/sh
+# Install as /etc/hotplug.d/iface/95-wrt-ts-exit (issue #38).
+# Safety net: re-add the ts-exit rules after an interface comes up (a netifd
+# restart flushes all ip rules; see wrt-ts-exit.init).
+[ "$ACTION" = "ifup" ] || exit 0
+/etc/init.d/wrt-ts-exit enabled && /etc/init.d/wrt-ts-exit ensure
+exit 0

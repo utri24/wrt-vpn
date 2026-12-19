@@ -1,0 +1,33 @@
+#!/bin/sh
+# Load the retained, versioned RU IPv4 prefix list into a set of table inet split.
+#   load-ru-prefixes [<file>] [<set>]     defaults: /etc/ru-prefixes.txt ru_v4
+# When loading ru_v4, also load /etc/ru-outside-prefixes.txt into @ru_outside_v4
+# (RU services hosted outside RU prefixes, sent direct) if both the file and the
+# set exist. One nft transaction per set: never empty mid-reload.
+set -eu
+
+file=${1:-/etc/ru-prefixes.txt}
+setname=${2:-ru_v4}
+outside=${RU_OUTSIDE_FILE:-/etc/ru-outside-prefixes.txt}
+
+load() { # $1 = file, $2 = set
+    awk 'NF && !/^#/ { found=1 } END { exit !found }' "$1" || { echo "no prefixes in $1" >&2; return 1; }
+    {
+        printf 'flush set inet split %s\n' "$2"
+        printf 'add element inet split %s { ' "$2"
+        awk 'NF && !/^#/ { printf "%s%s", sep, $1; sep=", " }' "$1"
+        printf ' }\n'
+    } | nft -f -
+}
+
+[ -s "$file" ] || { echo "missing prefix list: $file" >&2; exit 1; }
+nft list set inet split "$setname" >/dev/null 2>&1 || {
+    echo "split table is not loaded" >&2
+    exit 2
+}
+load "$file" "$setname"
+
+if [ "$setname" = ru_v4 ] && [ -s "$outside" ] &&
+    nft list set inet split ru_outside_v4 >/dev/null 2>&1; then
+    load "$outside" ru_outside_v4 || logger -t load-ru-prefixes "failed to load $outside into @ru_outside_v4"
+fi

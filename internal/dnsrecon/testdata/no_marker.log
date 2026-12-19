@@ -1,0 +1,4 @@
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq[1]: time 1797440821
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq[1]: cache size 1000, 0/19345 cache insertions re-used unexpired cache entries.
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq[1]: queries forwarded 17399, queries answered locally 55884
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq-dhcp[1]: DHCPACK(br-lan) 192.168.1.50 02:00:00:00:00:01 phone

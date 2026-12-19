@@ -1,0 +1,394 @@
+#!/bin/sh
+# wrt-priority: adaptive Xray balancer controller (BusyBox ash compatible).
+#
+# Probes every outbound with a 64 KiB download through a per-tag probe inbound,
+# keeps the last WINDOW results (o/f string) per path, and moves the Xray
+# priority-tcp/priority-udp balancer override through the Xray API. Fast
+# failover, flaky demotion and hysteresis fail-back are described in README.md.
+# Every switch logs exactly one line:
+#   logger -t wrt-priority "<net> <old> -> <new> reason=<failover|failback|flaky|startup|recover>"
+#
+# Per-router behaviour comes from /etc/wrt-priority.conf (shell-sourced; see
+# README.md). Without a conf file the three-path default below is used.
+# Usage: wrt-priority [once]
+set -eu
+umask 077
+
+CONF=${WRT_PRIORITY_CONF:-/etc/wrt-priority.conf}
+
+# Defaults (the prod-b / prod-a / lab1 / prod-d three-path layout).
+STATE_DIR=/tmp/wrt-priority
+API=127.0.0.1:19090
+TCP_TAGS="proxy-welcome ts-nano utri-ssh"
+UDP_TAGS="proxy-welcome ts-nano"
+TCP_PORT_BASE=19100
+UDP_PORT_BASE=19200
+TAILNET_TAG=ts-nano
+TAILNET_PEER=100.64.0.1
+INTERVAL=60
+FAST_INTERVAL=15
+FAST_HOLD=120
+PRIME_CYCLES=6
+PRIME_INTERVAL=10
+WINDOW=10
+FAIL_STREAK=2
+OK_STREAK=3
+GOOD_RATIO=80
+FLAKY_MIN_SAMPLES=5
+FLAKY_RATIO=60
+FAILBACK_OK=5
+FAILBACK_RATIO=90
+SCORE_MAX=5
+SCORE_MIN=-3
+# Tried in order; a probe passes if any target returns PROBE_EXPECT.
+# speed.cloudflare.com alone stalled ~10% of fetches from the hub's egress
+# (2026-12-13), so Ookla servers come first.
+PROBE_URLS='https://speedtest.vpsfree.es:8080/download?size=65536 https://testvelocidadmad.orange.es:8080/download?size=65536 https://speed.cloudflare.com/__down?bytes=65536'
+PROBE_URL=
+PROBE_EXPECT='200 65536'
+TCP_MAX_TIME=12
+TCP_CONNECT_TIMEOUT=6
+DNS_PROBE_NAME=cloudflare.com
+DNS_PROBE_TIME=5
+CYCLE_LOCK=1
+
+if [ -r "$CONF" ]; then
+    # shellcheck disable=SC1090
+    . "$CONF"
+fi
+
+state=$STATE_DIR
+api=$API
+mkdir -p "$state"
+cd "$state"
+
+# Position of a tag in TCP_TAGS; it selects the probe inbound port (both
+# TCP and UDP probe inbounds are numbered by this index).
+tag_index() {
+    want=$1
+    idx=0
+    for t in $TCP_TAGS; do
+        if [ "$t" = "$want" ]; then
+            echo "$idx"
+            return 0
+        fi
+        idx=$((idx + 1))
+    done
+    return 1
+}
+
+probe() {
+    network=$1
+    tag=$2
+    index=$3
+    result=fail
+    if [ "$network" = tcp ]; then
+        # All targets share one TCP_MAX_TIME budget, so a dead path still
+        # fails within TCP_MAX_TIME; one stalled target gets at most half.
+        deadline=$(( $(date +%s) + TCP_MAX_TIME ))
+        per=$(( (TCP_MAX_TIME + 1) / 2 ))
+        for url in ${PROBE_URL:-$PROBE_URLS}; do
+            left=$(( deadline - $(date +%s) ))
+            [ "$left" -ge 2 ] || break
+            [ "$left" -lt "$per" ] && per=$left
+            ct=$TCP_CONNECT_TIMEOUT
+            [ "$ct" -gt "$per" ] && ct=$per
+            response=$(curl -fsS --noproxy "" --max-time "$per" --connect-timeout "$ct" \
+                -x "http://127.0.0.1:$((TCP_PORT_BASE + index))" -o /dev/null \
+                -w '%{http_code} %{size_download}' "$url" 2>/dev/null) &&
+                [ "$response" = "$PROBE_EXPECT" ] && { result=ok; break; }
+        done
+    else
+        if dig +notcp +ignore +time="$DNS_PROBE_TIME" +tries=1 +short -p "$((UDP_PORT_BASE + index))" \
+            @127.0.0.1 "$DNS_PROBE_NAME" A 2>/dev/null | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+            result=ok
+        fi
+    fi
+    echo "$result" > "$network-$tag.probe"
+}
+
+# Strip trailing copies of char $2 from string $1: leaves the rest in $t_rest
+# and the number of stripped characters in $t_n.
+trail() {
+    t_rest=$1
+    t_n=0
+    while [ -n "$t_rest" ] && [ "${t_rest%"$2"}" != "$t_rest" ]; do
+        t_rest=${t_rest%"$2"}
+        t_n=$((t_n + 1))
+    done
+}
+
+# Number of "o" characters in $1 (result in $o_n).
+count_ok() {
+    o_only=$(printf '%s' "$1" | tr -d 'f')
+    o_n=${#o_only}
+}
+
+# Set the Xray balancer override and log the switch (one line, stable format).
+switch_to() {
+    sw_net=$1
+    sw_old=$2
+    sw_new=$3
+    sw_reason=$4
+    xray api bo --server="$api" -b "priority-$sw_net" "$sw_new" || return 1
+    logger -t wrt-priority "$sw_net $sw_old -> $sw_new reason=$sw_reason"
+    date +%s > last-switch
+}
+
+current_of() {
+    info=$(xray api bi --server="$api" "priority-$1") || return 1
+    echo "$info" | awk '$1 == 1 && NF == 2 {print $2; exit}'
+}
+
+# Fresh boot (no state): point both balancers at the first priority tag before
+# the first probes, so a dead static default does not black-hole traffic.
+startup() {
+    [ ! -f started ] || return 0
+    [ -f prime ] || echo 0 > prime
+    first_tcp=${TCP_TAGS%% *}
+    first_udp=${UDP_TAGS%% *}
+    for spec in "tcp $first_tcp" "udp $first_udp"; do
+        # shellcheck disable=SC2086
+        set -- $spec
+        [ -n "${2:-}" ] || continue
+        cur=$(current_of "$1") || return 0
+        [ -n "$cur" ] || return 0
+        if [ "$cur" != "$2" ]; then
+            switch_to "$1" "$cur" "$2" startup || return 0
+        fi
+        echo "$2" > "$1.selected"
+    done
+    : > started
+}
+
+choose() {
+    net=$1
+    shift
+    current=$(current_of "$net") || return 1
+    [ -n "$current" ] || return 1
+    was_outage=0
+    [ ! -f "$net.outage" ] || was_outage=1
+    : > "$net.stats"
+    any_ok=0
+    for tag in "$@"; do
+        file="$net-$tag"
+        r=fail
+        if [ -f "$file.probe" ]; then read -r r < "$file.probe" || r=fail; fi
+        c=f
+        if [ "$r" = ok ]; then c=o; any_ok=1; fi
+        h=
+        if [ -f "$file.hist" ]; then read -r h < "$file.hist" || h=; fi
+        h="$h$c"
+        while [ "${#h}" -gt "$WINDOW" ]; do h=${h#?}; done
+        echo "$h" > "$file.hist"
+        trail "$h" o
+        sok=$t_n
+        rest=$t_rest
+        trail "$h" f
+        sf=$t_n
+        count_ok "$h"
+        oks=$o_n
+        len=${#h}
+        # Recovery ratio ignores the single fail run directly before the ok streak.
+        trail "$rest" f
+        count_ok "$t_rest"
+        eoks=$((o_n + sok))
+        elen=$((${#t_rest} + sok))
+        # Legacy score file read by other tools: ok streak (max SCORE_MAX) or
+        # negative fail streak (min SCORE_MIN).
+        if [ "$sok" -gt 0 ]; then
+            score=$sok
+            [ "$score" -le "$SCORE_MAX" ] || score=$SCORE_MAX
+        else
+            score=$((0 - sf))
+            [ "$score" -ge "$SCORE_MIN" ] || score=$SCORE_MIN
+        fi
+        echo "$score" > "$file"
+        echo "$tag $c $sok $sf $oks $len $eoks $elen" >> "$net.stats"
+    done
+    if [ "$any_ok" = 1 ]; then rm -f "$net.outage"; else : > "$net.outage"; fi
+
+    # Current path facts, and whether another path has an ok streak.
+    cur_known=0
+    cur_c=f
+    cur_sf=$WINDOW
+    cur_oks=0
+    cur_len=0
+    other_streak=0
+    while read -r tag c sok sf oks len eoks elen; do
+        if [ "$tag" = "$current" ]; then
+            cur_known=1
+            cur_c=$c
+            cur_sf=$sf
+            cur_oks=$oks
+            cur_len=$len
+        elif [ "$sok" -ge "$OK_STREAK" ]; then
+            other_streak=1
+        fi
+    done < "$net.stats"
+
+    demote=0
+    reason=failover
+    if [ "$cur_known" = 0 ]; then
+        demote=1
+    elif [ "$cur_sf" -ge "$FAIL_STREAK" ]; then
+        demote=1
+    elif [ "$cur_c" = f ] && [ "$other_streak" = 1 ] && [ $((cur_oks * 100)) -lt $((GOOD_RATIO * cur_len)) ]; then
+        # One failure only demotes a path that is already below GOOD_RATIO;
+        # isolated probe losses on a healthy path must not cause flapping.
+        demote=1
+    elif [ "$cur_len" -ge "$FLAKY_MIN_SAMPLES" ] && [ $((cur_oks * 100)) -lt $((FLAKY_RATIO * cur_len)) ]; then
+        demote=1
+        reason=flaky
+    fi
+    [ "$demote" = 0 ] || [ "$reason" = flaky ] || [ "$was_outage" = 0 ] || reason=recover
+
+    target=$current
+    if [ "$demote" = 1 ]; then
+        strict=
+        anyok=
+        while read -r tag c sok sf oks len eoks elen; do
+            [ "$tag" != "$current" ] || continue
+            if [ -z "$strict" ] && [ "$sok" -ge "$OK_STREAK" ] && [ $((eoks * 100)) -ge $((GOOD_RATIO * elen)) ]; then
+                strict=$tag
+            fi
+            if [ -z "$anyok" ] && [ "$c" = o ]; then anyok=$tag; fi
+        done < "$net.stats"
+        target=${strict:-${anyok:-$current}}
+        # Label by direction: moving up the priority list is a fail-back even
+        # when it was triggered by the current path failing.
+        if [ "$reason" = failover ] && [ "$target" != "$current" ]; then
+            while read -r tag rest; do
+                [ "$tag" = "$current" ] && break
+                if [ "$tag" = "$target" ]; then reason=failback; break; fi
+            done < "$net.stats"
+        fi
+    else
+        # Fail-back to a higher-priority path that is solidly healthy again.
+        while read -r tag c sok sf oks len eoks elen; do
+            [ "$tag" != "$current" ] || break
+            if [ "$sok" -ge "$FAILBACK_OK" ] && [ $((eoks * 100)) -ge $((FAILBACK_RATIO * elen)) ]; then
+                target=$tag
+                reason=failback
+                break
+            fi
+        done < "$net.stats"
+    fi
+
+    if [ "$target" != "$current" ]; then
+        switch_to "$net" "$current" "$target" "$reason" || return 1
+    fi
+    echo "$target" > "$net.selected"
+    # Degraded: the path in use failed its last probe.
+    tc=f
+    while read -r tag c rest; do
+        [ "$tag" != "$target" ] || tc=$c
+    done < "$net.stats"
+    if [ "$tc" = f ]; then echo 1 > "degraded-$net"; else echo 0 > "degraded-$net"; fi
+}
+
+# Is the tailnet peer reached over a direct (non-DERP) path? Prints direct|relay.
+tailnet_mode() {
+    if [ -z "$TAILNET_TAG" ] || [ -z "$TAILNET_PEER" ]; then
+        echo relay
+        return 0
+    fi
+    if command -v jq > /dev/null 2>&1 && tailscale status --json > peers.json 2>/dev/null; then
+        m=$(jq -r --arg ip "$TAILNET_PEER" '[.Peer[]? | select((.TailscaleIPs // []) | index($ip))]
+            | if length == 0 then "relay" elif ((.[0].CurAddr // "") != "") then "direct" else "relay" end' \
+            peers.json 2>/dev/null) || m=
+        if [ -n "$m" ]; then
+            echo "$m"
+            return 0
+        fi
+    fi
+    tailscale status > peers 2>/dev/null || : > peers
+    if awk -v peer="$TAILNET_PEER" '$1==peer && /direct / {found=1} END{exit !found}' peers; then
+        echo direct
+    else
+        echo relay
+    fi
+}
+
+# TCP preference order: TCP_TAGS as listed, except that the TAILNET_TAG tags
+# (space-separated list, e.g. "ts-exit ts-nano") are moved last, in list order,
+# unless the tailnet peer is reached over a direct (non-DERP) path.
+tcp_order() {
+    if [ -z "$TAILNET_TAG" ] || [ -z "$TAILNET_PEER" ] || [ "$1" = direct ]; then
+        echo "$TCP_TAGS"
+        return 0
+    fi
+    out=
+    for t in $TCP_TAGS; do
+        case " $TAILNET_TAG " in
+            *" $t "*) ;;
+            *) out="$out $t" ;;
+        esac
+    done
+    echo "${out# } $TAILNET_TAG"
+}
+
+cycle() {
+    startup
+    index=0
+    for tag in $TCP_TAGS; do
+        probe tcp "$tag" "$index" &
+        index=$((index + 1))
+    done
+    for tag in $UDP_TAGS; do
+        probe udp "$tag" "$(tag_index "$tag")" &
+    done
+    wait
+    mode=$(tailnet_mode)
+    # shellcheck disable=SC2046
+    choose tcp $(tcp_order "$mode")
+    # shellcheck disable=SC2086
+    choose udp $UDP_TAGS
+}
+
+locked_cycle() {
+    # Serialize cycles (daemon loop vs. "wrt-priority once" kicks).
+    if [ "$CYCLE_LOCK" = 1 ] && command -v flock > /dev/null 2>&1; then
+        (
+            flock -x 8
+            cycle
+        ) 8>"$state/cycle.lock"
+    else
+        cycle
+    fi
+}
+
+# Seconds to sleep after a cycle: priming after boot, fast while degraded.
+next_interval() {
+    if [ -f prime ]; then
+        pn=0
+        read -r pn < prime || pn=0
+        pn=$((pn + 1))
+        if [ "$pn" -lt "$PRIME_CYCLES" ]; then
+            echo "$pn" > prime
+        else
+            rm -f prime
+        fi
+        echo "$PRIME_INTERVAL"
+        return 0
+    fi
+    fast=0
+    for d in degraded-tcp degraded-udp; do
+        dv=0
+        if [ -f "$d" ]; then read -r dv < "$d" || dv=0; fi
+        [ "$dv" != 1 ] || fast=1
+    done
+    if [ -f last-switch ]; then
+        ls_t=0
+        read -r ls_t < last-switch || ls_t=0
+        now=$(date +%s)
+        [ $((now - ls_t)) -ge "$FAST_HOLD" ] || fast=1
+    fi
+    if [ "$fast" = 1 ]; then echo "$FAST_INTERVAL"; else echo "$INTERVAL"; fi
+}
+
+while :; do
+    locked_cycle
+    [ "${1:-}" != once ] || exit 0
+    sleep "$(next_interval)"
+done

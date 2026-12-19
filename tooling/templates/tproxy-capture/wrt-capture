@@ -1,0 +1,332 @@
+#!/bin/sh
+# wrt-capture: single, health-gated LAN capture controller for every router
+# (issue #30). Replaces the native-TUN controllers (wrt-split, prod-d-split-tunnel)
+# and the ungated lab1-lineage split-tunnel script.
+#
+# Capture = nft TPROXY (table inet split) into Xray dokodemo-door tproxy-in :12345,
+# mark 0x10000 -> ip rule pref 100 -> table 100 "local 0.0.0.0/0 dev lo".
+# It starts and fails open to ALL_DIRECT: deleting the table and the rule is safe.
+# Transport choice belongs to wrt-priority (Xray balancer API); this controller
+# never edits /etc/xray/config.json and never restarts Xray (it only starts it
+# when :12345 is not listening).
+#
+# Per-router data lives in /etc/wrt-capture.conf (tooling/templates/tproxy-capture/routers/<id>.conf).
+set -u
+
+CONF=${WRT_CAPTURE_CONF:-/etc/wrt-capture.conf}
+NFT_SETS=${WRT_CAPTURE_NFT_SETS:-/etc/wrt-capture-sets.nft}
+NFT_CHAINS=${WRT_CAPTURE_NFT_CHAINS:-/etc/wrt-capture-chains.nft}
+PREFIXES=${WRT_CAPTURE_PREFIXES:-/etc/ru-prefixes.txt}
+LOADER=${WRT_CAPTURE_LOADER:-/usr/local/sbin/load-ru-prefixes}
+STATE=${WRT_CAPTURE_STATE:-/tmp/wrt-capture.state}
+LOCK=${WRT_CAPTURE_LOCK:-/tmp/wrt-capture.lock}
+# Written by `down` (procd stop_service); the loop must not re-up while it exists.
+STOPPING=${WRT_CAPTURE_STOPPING:-/tmp/wrt-capture.stopping}
+ENDPOINT_FILE=${WRT_CAPTURE_ENDPOINT:-/etc/wrt-endpoint/address}
+INIT_DIR=${WRT_CAPTURE_INIT_DIR:-/etc/init.d}
+# wrt-priority v2 heartbeat (state.json, field owner_tick_at); see HEALTH_MODE.
+V2_STATE=${WRT_CAPTURE_V2_STATE:-/tmp/wrt-priority/state.json}
+V2_STALE=180
+PROC=${WRT_CAPTURE_PROC:-/proc}
+MARK=0x10000
+TABLE=100
+PREF=100
+# Defaults, overridden by the per-router conf. set_defaults is a function so a
+# reload (SIGHUP, `wrt-capture reload`) can drop a line removed from the conf.
+set_defaults() {
+    HEALTH_PROXY=127.0.0.1:1081
+    # e2e (default): capture needs an end-to-end fetch through the priority
+    # balancer to pass. local: wrt-priority v2 owns path fail-open (it points the
+    # balancers at `direct`, captured traffic then still flows through Xray), so
+    # capture only fails open when local Xray cannot carry traffic at all: :12345
+    # listens and the health inbound answers CONNECT, whatever the upstream does.
+    # local falls back to e2e on every cycle where v2 is not running or its
+    # heartbeat is stale (older than V2_STALE seconds).
+    HEALTH_MODE=e2e
+    INTERVAL=120
+    CONFIRM_INTERVAL=10
+    RECOVER_INTERVAL=30
+    XRAY_INIT=xray
+    SRC_EXCLUDE_V4=
+    SRC_EXCLUDE_MAC=
+}
+
+# A syntax error in a sourced file aborts the whole shell, `down` included, so
+# check the conf first. Returns 1 for an unreadable or malformed conf.
+load_conf() {
+    [ -r "$CONF" ] || return 0
+    if sh -n "$CONF" 2>/dev/null; then
+        # shellcheck disable=SC1090
+        . "$CONF"
+    else
+        logger -t wrt-capture "ignoring malformed $CONF"
+        return 1
+    fi
+}
+
+set_defaults
+load_conf || logger -t wrt-capture "using defaults"
+
+log() { logger -t wrt-capture "$*"; echo "wrt-capture: $*"; }
+
+state_get() { [ -f "$STATE" ] && . "$STATE"; : "${mode:=ALL_DIRECT}" "${pass:=0}" "${fail:=0}"; }
+state_put() {
+    : "${mode:=ALL_DIRECT}" "${pass:=0}" "${fail:=0}"
+    umask 077
+    printf 'mode=%s\npass=%s\nfail=%s\n' "$mode" "$pass" "$fail" >"$STATE"
+}
+
+# Xray tproxy-in (dokodemo-door) must be listening before capture is enabled.
+tproxy_ready() { { ss -tln 2>/dev/null || netstat -tln 2>/dev/null; } | grep -q ":12345 "; }
+
+# The mark selects table 100, whose route is a LOCAL route. With
+# net.ipv4.conf.all.src_valid_mark=1 the kernel puts the mark into the
+# reverse-path lookup, resolves every LAN source to that local route and drops
+# each captured SYN silently as a martian source (no counter moves). Keep it 0.
+fix_rp() { sysctl -q -w net.ipv4.conf.all.src_valid_mark=0 2>/dev/null; }
+
+down() {
+    # Reverse of up(): stop redirecting first, then drop the rule and the route.
+    nft delete table inet split 2>/dev/null || true
+    ip rule del pref "$PREF" 2>/dev/null || true
+    ip route flush table "$TABLE" 2>/dev/null || true
+    mode=ALL_DIRECT; pass=0; fail=0; state_put
+}
+
+rule_present() { ip rule show | grep -q "^$PREF:.*fwmark $MARK/$MARK.*lookup $TABLE"; }
+
+# Router-specific exclusions from the conf: sources that must never be captured.
+fill_excludes() {
+    for ip in $SRC_EXCLUDE_V4; do
+        nft add element inet split src_exclude_v4 "{ $ip }" || return 1
+    done
+    for mac in $SRC_EXCLUDE_MAC; do
+        nft add element inet split src_exclude_mac "{ $mac }" || return 1
+    done
+}
+
+endpoint_set() {
+    # hub-pushed endpoint only; no DNS name since 2026-12-14 (issue #14).
+    ips=$(head -n 1 "$ENDPOINT_FILE" 2>/dev/null |
+        awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print $1}' | sort -u)
+    [ -n "$ips" ] || return 1
+    {
+        printf 'flush set inet split endpoint_v4\n'
+        for ip in $ips; do printf 'add element inet split endpoint_v4 { %s timeout 20m }\n' "$ip"; done
+    } | nft -f -
+}
+
+# Order matters: everything that only matters once packets are marked (sysctl,
+# route, rule) is in place before the nft table starts marking and redirecting.
+up() {
+    tproxy_ready || return 1
+    [ -s "$PREFIXES" ] || return 1
+    fix_rp || return 1
+    ip route replace local 0.0.0.0/0 dev lo table "$TABLE" || return 1
+    rule_present || ip rule add pref "$PREF" fwmark "$MARK/$MARK" lookup "$TABLE" || { down; return 1; }
+    # Sets first, chains last: nothing is redirected until the exclusion, RU and
+    # endpoint sets are complete.
+    nft delete table inet split 2>/dev/null || true
+    nft -f "$NFT_SETS" || { down; return 1; }
+    fill_excludes || { down; return 1; }
+    "$LOADER" "$PREFIXES" ru_v4 || { down; return 1; }
+    endpoint_set || log "endpoint set not refreshed (no pushed address); continuing, it only exempts LAN packets to the endpoint"
+    # A stop may have arrived while this up() was running.
+    [ -f "$STOPPING" ] && { down; return 1; }
+    nft -f "$NFT_CHAINS" || { down; return 1; }
+    [ -f "$STOPPING" ] && { down; return 1; }
+    mode=SPLIT_UP; state_put
+    log "SPLIT_UP: non-RU public LAN IPv4 TCP/UDP -> tproxy :12345"
+}
+
+ensure_xray() {
+    tproxy_ready || "$INIT_DIR/$XRAY_INIT" start >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 8 ]; do
+        tproxy_ready && return 0
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+proxy_check() {
+    curl -4 -fsS --proxy "http://$HEALTH_PROXY" --connect-timeout 5 --max-time 15 -o /dev/null https://www.cloudflare.com/cdn-cgi/trace
+}
+
+# local mode: the health inbound answers CONNECT 200 before it dials anything
+# upstream, so 200 proves local Xray accepts and processes requests; the curl
+# exit code (upstream silence, timeout) is deliberately ignored.
+local_check() {
+    code=$(curl -4 -sS -o /dev/null --proxy "http://$HEALTH_PROXY" --connect-timeout 2 -m 4 -w '%{http_connect}' https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+    [ "$code" = 200 ]
+}
+
+# Epoch seconds of an RFC 3339 timestamp (fraction and Z/+hh:mm offset
+# optional); empty when it does not parse. Pure awk: BusyBox date -d cannot
+# be relied on.
+rfc3339_epoch() {
+    printf '%s\n' "$1" | awk '{
+        if (!match($0, /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) exit
+        y = substr($0, 1, 4) + 0; m = substr($0, 6, 2) + 0; d = substr($0, 9, 2) + 0
+        H = substr($0, 12, 2) + 0; M = substr($0, 15, 2) + 0; S = substr($0, 18, 2) + 0
+        r = substr($0, 20); sub(/^\.[0-9]*/, "", r)
+        off = 0
+        if (r ~ /^[+-][0-9][0-9]:?[0-9][0-9]$/) {
+            off = substr(r, 2, 2) * 3600 + substr(r, length(r) - 1, 2) * 60
+            if (substr(r, 1, 1) == "-") off = -off
+        } else if (r != "" && r != "Z") exit
+        if (m <= 2) y--
+        era = int((y >= 0 ? y : y - 399) / 400)
+        yoe = y - era * 400
+        doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+        doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+        printf "%.0f\n", (era * 146097 + doe - 719468) * 86400 + H * 3600 + M * 60 + S - off
+    }'
+}
+
+# An ACTIVE wrt-priority2 process is running: a --shadow instance decides and
+# logs but never switches, so it does not own fail-open.
+v2_alive() {
+    for pid in $(pidof wrt-priority2 2>/dev/null); do
+        cmd=$(tr '\0' ' ' < "$PROC/$pid/cmdline" 2>/dev/null) || continue
+        [ -n "$cmd" ] || continue
+        case "$cmd" in *--shadow*) continue ;; esac
+        return 0
+    done
+    return 1
+}
+
+# v2 is running (active, not shadow) and its heartbeat (owner_tick_at in
+# state.json) is fresh.
+v2_fresh() {
+    v2_alive || return 1
+    [ -r "$V2_STATE" ] || return 1
+    ts=$(sed -n 's/.*"owner_tick_at"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$V2_STATE" 2>/dev/null | head -n 1)
+    [ -n "$ts" ] || return 1
+    tick=$(rfc3339_epoch "$ts")
+    [ -n "$tick" ] || return 1
+    age=$(( $(date +%s) - tick ))
+    [ "$age" -ge -60 ] && [ "$age" -le "$V2_STALE" ]
+}
+
+probe_vpn() {
+    ensure_xray || return 1
+    if [ "$HEALTH_MODE" = local ] && v2_fresh; then
+        local_check
+    else
+        proxy_check
+    fi
+}
+
+capture_intact() {
+    ip route show table "$TABLE" 2>/dev/null | grep -q "^local default dev lo" &&
+        rule_present &&
+        nft list chain inet split prerouting >/dev/null 2>&1
+}
+
+one() {
+    state_get
+    [ -f "$STOPPING" ] && return 0
+    # DNS has its own independent supervisor. Never rewrite dnsmasq here.
+    if probe_vpn; then
+        pass=$((pass + 1)); fail=0
+        if [ "$mode" != SPLIT_UP ]; then
+            if [ "$pass" -ge 3 ]; then up || pass=0; fi
+        elif capture_intact; then
+            endpoint_set >/dev/null 2>&1 || true
+            fix_rp || true
+        else
+            log "restoring tproxy rule/table $TABLE / nft state after restart"
+            up || pass=0
+        fi
+    else
+        fail=$((fail + 1)); pass=0
+        [ "$fail" -ge 3 ] && [ "$mode" = SPLIT_UP ] && { log "three VPN failures; switching to ALL_DIRECT"; down; }
+    fi
+    state_put
+}
+
+# Runs in the loop on SIGHUP. Keeps the current settings when the new conf is
+# malformed. Only loop settings take effect (HEALTH_MODE, HEALTH_PROXY, the
+# intervals, XRAY_INIT); SRC_EXCLUDE_* are applied by up(), so they need a
+# restart (or down + up).
+reload_conf() {
+    old_hm=$HEALTH_MODE old_hp=$HEALTH_PROXY old_i=$INTERVAL old_c=$CONFIRM_INTERVAL old_r=$RECOVER_INTERVAL old_x=$XRAY_INIT
+    set_defaults
+    if ! load_conf; then
+        HEALTH_MODE=$old_hm HEALTH_PROXY=$old_hp INTERVAL=$old_i CONFIRM_INTERVAL=$old_c RECOVER_INTERVAL=$old_r XRAY_INIT=$old_x
+        log "reload: malformed $CONF, keeping health_mode=$HEALTH_MODE"
+        return 0
+    fi
+    log "reloaded $CONF: health_mode=$HEALTH_MODE health_proxy=$HEALTH_PROXY interval=$INTERVAL confirm=$CONFIRM_INTERVAL recover=$RECOVER_INTERVAL"
+}
+
+# Ask the running loop to re-read the conf (no teardown of the capture rules).
+reload() {
+    pid=$(cat "$LOCK/pid" 2>/dev/null)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        kill -HUP "$pid"
+    else
+        echo "wrt-capture: no running loop to reload" >&2
+        return 1
+    fi
+}
+
+loop() {
+    if ! mkdir "$LOCK" 2>/dev/null; then
+        old=$(cat "$LOCK/pid" 2>/dev/null)
+        # A live owner keeps the lock; a stale one (SIGKILL/OOM, no EXIT trap) is taken over.
+        { [ -n "$old" ] && kill -0 "$old" 2>/dev/null; } && exit 0
+        rm -rf "$LOCK"
+        mkdir "$LOCK" 2>/dev/null || exit 0
+    fi
+    echo $$ > "$LOCK/pid"
+    rm -f "$STOPPING"
+    trap 'rm -rf "$LOCK" 2>/dev/null || true' EXIT
+    trap 'exit 0' INT TERM
+    # SIGHUP re-reads the conf in this loop; capture is never torn down.
+    trap 'reload_conf' HUP
+    state_get
+    # Background sleep + wait so a TERM from procd is handled immediately.
+    while :; do
+        one
+        state_get
+        # Build passes quickly (1 s apart) while healthy but not yet up, and
+        # re-check soon after a failure while capture is up, and retry every
+        # RECOVER_INTERVAL while direct, so a 2-minute steady-state interval does
+        # not mean minutes of broken capture or of delayed recovery.
+        if [ "$mode" != SPLIT_UP ] && [ "$pass" -gt 0 ]; then d=1
+        elif [ "$mode" = SPLIT_UP ] && [ "$fail" -gt 0 ]; then d=$CONFIRM_INTERVAL
+        elif [ "$mode" != SPLIT_UP ]; then d=$RECOVER_INTERVAL
+        else d=$INTERVAL; fi
+        sleep "$d" & SLEEP_PID=$!
+        wait "$SLEEP_PID"
+        kill "$SLEEP_PID" 2>/dev/null || true
+    done
+}
+
+status() {
+    state_get
+    echo "mode=$mode pass=$pass fail=$fail"
+    echo "health_mode=$HEALTH_MODE"
+    printf 'dns_mode='; cat /tmp/encrypted-dns.mode 2>/dev/null || echo unknown
+    printf 'priority_tcp='; cat /tmp/wrt-priority/tcp.selected 2>/dev/null || echo unknown
+    printf 'priority_udp='; cat /tmp/wrt-priority/udp.selected 2>/dev/null || echo unknown
+    printf 'src_valid_mark='; cat /proc/sys/net/ipv4/conf/all/src_valid_mark 2>/dev/null || echo unknown
+    ip rule show | grep "^$PREF:" || true
+    ip route show table "$TABLE" || true
+    nft list chain inet split prerouting 2>/dev/null || true
+}
+
+case "${1:-}" in
+    up) rm -f "$STOPPING"; up ;;
+    down) : >"$STOPPING"; down ;;
+    one) one ;; loop) loop ;; status) status ;;
+    ensure-xray) ensure_xray ;;
+    reload) reload ;;
+    reload-prefixes)
+        if nft list table inet split >/dev/null 2>&1; then "$LOADER" "$PREFIXES" ru_v4
+        else echo "wrt-capture: ALL_DIRECT, prefixes are loaded on the next up"; fi ;;
+    *) echo "usage: $0 {up|down|one|loop|status|ensure-xray|reload|reload-prefixes}" >&2; exit 2 ;;
+esac

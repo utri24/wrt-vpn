@@ -1,0 +1,31 @@
+#!/bin/sh
+# /usr/local/sbin/wrt-endpoint-push <ipv4>
+# Called by the hub over SSH. Validates the IPv4, hands it to the refresh script
+# as address.next and runs the refresh synchronously. Exit 0 = applied or already
+# active; non-zero = rejected (old endpoint kept).
+set -u
+umask 077
+BASE=${WRT_ENDPOINT_ROOT:-}/etc/wrt-endpoint
+REFRESH=${WRT_ENDPOINT_REFRESH:-/usr/local/sbin/wrt-dns-vpn-endpoint-refresh}
+ip=${1:-}
+printf '%s\n' "$ip" | awk -F. '
+ NF!=4 || $0 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { exit 1 }
+ { for (i=1;i<=4;i++) if ($i>255 || length($i)>3) exit 1
+   if ($1==0 || $1==10 || $1==127 || $1>=224 || ($1==100 && $2>=64 && $2<=127) ||
+       ($1==169 && $2==254) || ($1==172 && $2>=16 && $2<=31) || ($1==192 && $2==168)) exit 1 }' ||
+ { echo "wrt-endpoint-push: invalid IPv4 '$(printf '%s' "$ip" | tr -dc '0-9.' | cut -c1-15)'" >&2; exit 2; }
+[ -d "$BASE" ] || { echo "wrt-endpoint-push: $BASE missing (not enrolled)" >&2; exit 3; }
+printf '%s\n' "$ip" > "$BASE/address.next.tmp" && mv "$BASE/address.next.tmp" "$BASE/address.next" || exit 1
+# The refresh loop may hold the lock briefly; retry instead of failing.
+tries=0
+while :; do
+ "$REFRESH"; rc=$?
+ [ "$rc" -eq 75 ] || break
+ tries=$((tries+1))
+ [ "$tries" -lt 40 ] || { echo "wrt-endpoint-push: refresh busy" >&2; exit 75; }
+ sleep 2
+done
+# A concurrent loop run may have consumed address.next; trust only the active file.
+if [ "$rc" -eq 0 ] && [ "$(head -n 1 "$BASE/address" 2>/dev/null)" != "$ip" ]; then rc=1; fi
+if [ "$rc" -eq 0 ]; then echo "ok $ip"; else echo "rejected $ip (refresh exit $rc)" >&2; fi
+exit "$rc"

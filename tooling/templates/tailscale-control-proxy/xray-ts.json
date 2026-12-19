@@ -1,0 +1,54 @@
+{
+  "log": {
+    "loglevel": "warning",
+    "access": "none"
+  },
+  "inbounds": [
+    {
+      "tag": "ts-control",
+      "listen": "127.0.0.1",
+      "port": 1083,
+      "protocol": "http"
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "direct",
+      "protocol": "freedom",
+      "settings": {
+        "domainStrategy": "UseIPv4"
+      }
+    },
+    {
+      "tag": "to-main",
+      "protocol": "http",
+      "settings": {
+        "address": "127.0.0.1",
+        "port": 1081
+      }
+    }
+  ],
+  "routing": {
+    "rules": [
+      {
+        "type": "field",
+        "inboundTag": [
+          "ts-control"
+        ],
+        "domain": [
+          "full:controlplane.tailscale.com",
+          "full:login.tailscale.com",
+          "full:log.tailscale.com"
+        ],
+        "outboundTag": "to-main"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "ts-control"
+        ],
+        "outboundTag": "direct"
+      }
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+wrt-priority: tcp proxy-welcome -> ts-nano reason=failover
+wrt-priority: udp ts-nano -> proxy-welcome reason=failback
+wrt-priority: tcp proxy-welcome -> direct reason=fail-open
+wrt-priority-shadow: tcp proxy-welcome -> ts-nano reason=failover

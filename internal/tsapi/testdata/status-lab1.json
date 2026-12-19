@@ -1,0 +1,210 @@
+{
+ "BackendState": "Running",
+ "Health": [],
+ "Peer": {
+  "nodekey:fake01": {
+   "CurAddr": "",
+   "HostName": "peer-1",
+   "InNetworkMap": true,
+   "LastHandshake": "0001-01-01T00:00:00Z",
+   "Online": false,
+   "Relay": "jnb",
+   "RxBytes": 0,
+   "TailscaleIPs": [
+    "100.64.1.1",
+    "fd7a:115c:a1e0::1:1"
+   ],
+   "TxBytes": 0
+  },
+  "nodekey:fake02": {
+   "CurAddr": "198.51.100.50:41641",
+   "HostName": "peer-2",
+   "InNetworkMap": true,
+   "LastHandshake": "2026-12-15T13:55:38.118679509Z",
+   "Online": true,
+   "Relay": "ams",
+   "RxBytes": 8083032,
+   "TailscaleIPs": [
+    "100.64.1.2",
+    "fd7a:115c:a1e0::1:2"
+   ],
+   "TxBytes": 126000
+  },
+  "nodekey:fake03": {
+   "CurAddr": "",
+   "HostName": "peer-3",
+   "InNetworkMap": true,
+   "LastHandshake": "0001-01-01T00:00:00Z",
+   "Online": false,
+   "Relay": "",
+   "RxBytes": 0,
+   "TailscaleIPs": [
+    "100.64.1.3",
+    "fd7a:115c:a1e0::1:3"
+   ],
+   "TxBytes": 0
+  },
+  "nodekey:fake04": {
+   "CurAddr": "",
+   "HostName": "peer-4",
+   "InNetworkMap": true,
+   "LastHandshake": "0001-01-01T00:00:00Z",
+   "Online": false,
+   "Relay": "",
+   "RxBytes": 0,
+   "TailscaleIPs": [
+    "100.64.1.4",
+    "fd7a:115c:a1e0::1:4"
+   ],
+   "TxBytes": 0
+  },
+  "nodekey:fake05": {
+   "CurAddr": "",
+   "HostName": "peer-5",
+   "InNetworkMap": true,
+   "LastHandshake": "0001-01-01T00:00:00Z",
+   "Online": true,
+   "Relay": "fra",
+   "RxBytes": 0,
+   "TailscaleIPs": [
+    "100.64.1.5",
+    "fd7a:115c:a1e0::1:5"
+   ],
+   "TxBytes": 0
+  },
+  "nodekey:fake06": {
+   "CurAddr": "",
+   "HostName": "peer-6",
+   "InNetworkMap": true,
+   "LastHandshake": "0001-01-01T00:00:00Z",
+   "Online": true,
+   "Relay": "iad",
+   "RxBytes": 0,
+   "TailscaleIPs": [
+    "100.64.1.6",
+    "fd7a:115c:a1e0::1:6"
+   ],
+   "TxBytes": 0
+  },
+  "nodekey:fake07": {
+   "CurAddr": "",
+   "HostName": "peer-7",
+   "InNetworkMap": true,
+   "LastHandshake": "0001-01-01T00:00:00Z",
+   "Online": true,
+   "Relay": "fra",
+   "RxBytes": 0,
+   "TailscaleIPs": [
+    "100.64.1.7",
+    "fd7a:115c:a1e0::1:7"
+   ],
+   "TxBytes": 0
+  },
+  "nodekey:fake08": {
+   "CurAddr": "",
+   "HostName": "peer-8",
+   "InNetworkMap": true,
+   "LastHandshake": "0001-01-01T00:00:00Z",
+   "Online": false,
+   "Relay": "lhr",
+   "RxBytes": 0,
+   "TailscaleIPs": [
+    "100.64.1.8",
+    "fd7a:115c:a1e0::1:8"
+   ],
+   "TxBytes": 0
+  },
+  "nodekey:fake09": {
+   "CurAddr": "198.51.100.50:41642",
+   "HostName": "hub",
+   "InNetworkMap": true,
+   "LastHandshake": "2026-12-15T13:55:52.94849235Z",
+   "Online": true,
+   "Relay": "ams",
+   "RxBytes": 26188300,
+   "TailscaleIPs": [
+    "100.64.0.1",
+    "fd7a:115c:a1e0::3c01:191a"
+   ],
+   "TxBytes": 3340264
+  },
+  "nodekey:fake10": {
+   "CurAddr": "",
+   "HostName": "peer-9",
+   "InNetworkMap": true,
+   "LastHandshake": "0001-01-01T00:00:00Z",
+   "Online": true,
+   "Relay": "hel",
+   "RxBytes": 0,
+   "TailscaleIPs": [
+    "100.64.1.9",
+    "fd7a:115c:a1e0::1:9"
+   ],
+   "TxBytes": 0
+  },
+  "nodekey:fake11": {
+   "CurAddr": "",
+   "HostName": "peer-10",
+   "InNetworkMap": true,
+   "LastHandshake": "0001-01-01T00:00:00Z",
+   "Online": true,
+   "Relay": "hel",
+   "RxBytes": 0,
+   "TailscaleIPs": [
+    "100.64.1.10",
+    "fd7a:115c:a1e0::1:10"
+   ],
+   "TxBytes": 0
+  },
+  "nodekey:fake12": {
+   "CurAddr": "",
+   "HostName": "peer-11",
+   "InNetworkMap": true,
+   "LastHandshake": "0001-01-01T00:00:00Z",
+   "Online": true,
+   "Relay": "hel",
+   "RxBytes": 0,
+   "TailscaleIPs": [
+    "100.64.1.11",
+    "fd7a:115c:a1e0::1:11"
+   ],
+   "TxBytes": 0
+  },
+  "nodekey:fake13": {
+   "CurAddr": "",
+   "HostName": "peer-12",
+   "InNetworkMap": true,
+   "LastHandshake": "0001-01-01T00:00:00Z",
+   "Online": true,
+   "Relay": "hel",
+   "RxBytes": 0,
+   "TailscaleIPs": [
+    "100.64.1.12",
+    "fd7a:115c:a1e0::1:12"
+   ],
+   "TxBytes": 0
+  },
+  "nodekey:fake14": {
+   "CurAddr": "",
+   "HostName": "peer-13",
+   "InNetworkMap": true,
+   "LastHandshake": "0001-01-01T00:00:00Z",
+   "Online": true,
+   "Relay": "hel",
+   "RxBytes": 0,
+   "TailscaleIPs": [
+    "100.64.1.13",
+    "fd7a:115c:a1e0::1:13"
+   ],
+   "TxBytes": 0
+  }
+ },
+ "Self": {
+  "HostName": "self",
+  "Online": true,
+  "TailscaleIPs": [
+   "100.64.0.1",
+   "fd7a:115c:a1e0::1"
+  ]
+ }
+}

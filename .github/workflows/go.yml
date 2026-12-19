@@ -1,0 +1,135 @@
+name: go
+
+# Runs for Go sources and for the files Go tests read (testdata under
+# internal/ and cmd/, and the two template directories loaded by tests).
+# Branch pushes run only on the long-lived branches; every other branch is
+# covered by its pull request, so one commit gives one run.
+on:
+  push:
+    branches: [master]
+    paths:
+      - '**/*.go'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'Makefile'
+      - 'tooling/templates/wrt-dns/**'
+      - 'tooling/templates/wrt-priority-v2/**'
+      - '.github/workflows/go.yml'
+      - '.github/scripts/**'
+  pull_request:
+    paths:
+      - '**/*.go'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'Makefile'
+      - 'tooling/templates/wrt-dns/**'
+      - 'tooling/templates/wrt-priority-v2/**'
+      - '.github/workflows/go.yml'
+      - '.github/scripts/**'
+  workflow_dispatch:
+    inputs:
+      chaos_seeds:
+        description: 'DNS fault run: number of seeds (empty = skip the deep run)'
+        required: false
+        default: ''
+
+# A newer commit on the same pull request or branch cancels the older run.
+# A run started by hand has a group of its own: a push never cancels it.
+concurrency:
+  group: go-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-manual-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Go's own cache holds build output and test results, keyed by the
+      # content of each package and its dependencies. Restoring it makes
+      # `go test` skip packages that this commit did not change.
+      # The key carries the ISO week, so the first run of each week starts
+      # with an empty cache and tests every package: no result is reused for
+      # longer than a week. A run started by hand uses no cache at all.
+      - id: week
+        run: echo "id=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          path: ~/.cache/go-build
+          key: go-check-${{ hashFiles('go.mod') }}-${{ steps.week.outputs.id }}-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            go-check-${{ hashFiles('go.mod') }}-${{ steps.week.outputs.id }}-
+      - run: .github/scripts/stable-mtimes.sh
+      - run: make check
+      # Saved after a failure too: Go stores only passing results, so the
+      # next run (or a rerun of this one) repeats just the failed packages.
+      - uses: actions/cache/save@v4
+        if: always() && github.event_name != 'workflow_dispatch'
+        with:
+          path: ~/.cache/go-build
+          key: go-check-${{ hashFiles('go.mod') }}-${{ steps.week.outputs.id }}-${{ github.sha }}-${{ github.run_attempt }}
+
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: week
+        run: echo "id=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          path: ~/.cache/go-build
+          key: go-race-${{ hashFiles('go.mod') }}-${{ steps.week.outputs.id }}-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            go-race-${{ hashFiles('go.mod') }}-${{ steps.week.outputs.id }}-
+      - run: .github/scripts/stable-mtimes.sh
+      - run: make race
+      - uses: actions/cache/save@v4
+        if: always() && github.event_name != 'workflow_dispatch'
+        with:
+          path: ~/.cache/go-build
+          key: go-race-${{ hashFiles('go.mod') }}-${{ steps.week.outputs.id }}-${{ github.sha }}-${{ github.run_attempt }}
+
+  # Deep DNS fault run, started by hand (Actions -> go -> Run workflow) before
+  # merging a change to internal/dnsd, dnsact or dnsrecon. See
+  # docs/fleet-dns-invariants.md, "Seeded fault run".
+  # GitHub offers "Run workflow" only for a workflow file that exists on the
+  # default branch; until this file is on master, run the same command locally.
+  chaos-deep:
+    if: github.event_name == 'workflow_dispatch' && inputs.chaos_seeds != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      # The tests fall back to the smoke seeds on a value they cannot parse.
+      - name: check the seed count
+        run: |
+          case "$WRT_CHAOS_SEEDS" in
+            ''|*[!0-9]*|0*|???????*) echo "chaos_seeds must be an integer from 1 to 999999, got '$WRT_CHAOS_SEEDS'"; exit 1 ;;
+          esac
+        env:
+          WRT_CHAOS_SEEDS: ${{ inputs.chaos_seeds }}
+      - run: go test ./internal/dnsd -run '^(TestChaos|TestChaosDeterministic)$' -count=1 -timeout 170m
+        env:
+          WRT_CHAOS_SEEDS: ${{ inputs.chaos_seeds }}

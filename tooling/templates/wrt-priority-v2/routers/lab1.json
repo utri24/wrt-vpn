@@ -1,0 +1,26 @@
+{
+  "xray_api": "127.0.0.1:19090",
+  "tailscale_socket": "/var/run/tailscale/tailscaled.sock",
+  "tailnet_peer": "100.64.0.1",
+  "probe_inbound": {"addr": "127.0.0.1:19150", "user_prefix": "probe-", "password": "probe"},
+  "paths": [
+    {"tag": "ts-exit",       "gate": "tailscale", "local_dns": true, "udp_probe_port": 19252},
+    {"tag": "ts-nano",       "gate": "tailscale", "udp_probe_port": 19251},
+    {"tag": "proxy-welcome", "backoff": true,     "udp_probe_port": 19250},
+    {"tag": "utri-ssh",      "gate": "utri-socks:127.0.0.1:1088"}
+  ],
+  "last_resort": ["utri-ssh"],
+  "fail_open": "direct",
+  "ctl_balancer": "priority-ctl",
+  "ctl_rotation": ["proxy-welcome", "utri-ssh"],
+  "targets": [
+    {"url": "https://meduza.io/", "max_end": 400000},
+    {"url": "https://novayagazeta.eu/main_snippet_europe_v4.png", "max_end": 276000}
+  ],
+  "intervals": {"active": 60, "fast": 15, "recovery_vision": 600, "recovery_last_resort": 120,
+                "recovery_ts_nano": 120, "fail_open_fast_for": 300,
+                "backoff_min": 600, "backoff_max": 3600, "jitter_pct": 10,
+                "probe_budget": 12, "utri_stop_after": 600},
+  "utri": {"socks_addr": "127.0.0.1:1088", "host": "203.0.113.10", "user": "lab1-socks", "port": 8080,
+           "key": "/etc/ssh/wrt-utri-socks/id_ed25519", "known_hosts": "/etc/ssh/wrt-utri-socks/known_hosts"}
+}

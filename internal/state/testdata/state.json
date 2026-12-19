@@ -1,0 +1,138 @@
+{
+  "v": 1,
+  "boot_id": "boot-1",
+  "instance": "00112233aabbccdd",
+  "xray_gen": "4242:98765",
+  "owner_tick_at": "2026-12-15T12:00:00Z",
+  "heartbeat_deadline_s": 180,
+  "mode": "vpn",
+  "shadow": false,
+  "selections": {
+    "tcp": {
+      "selected": "ts-nano",
+      "actual": "ts-nano"
+    },
+    "udp": {
+      "selected": "proxy-welcome",
+      "actual": "proxy-welcome"
+    },
+    "ctl": {
+      "selected": "proxy-welcome",
+      "actual": "proxy-welcome"
+    }
+  },
+  "paths": {
+    "tcp": [
+      {
+        "tag": "proxy-welcome",
+        "state": "failed",
+        "class": "path",
+        "last_result_at": "2026-12-15T11:59:30Z",
+        "last_result_age_s": 30,
+        "duration_ms": 8000,
+        "backoff_until": "2026-12-15T12:10:00Z",
+        "backoff_level": 1,
+        "compat": {
+          "c": "f",
+          "sok": 0,
+          "sf": 3,
+          "oks": 2,
+          "len": 8,
+          "eoks": 2,
+          "elen": 7
+        }
+      },
+      {
+        "tag": "ts-nano",
+        "state": "healthy",
+        "class": "ok",
+        "last_result_at": "2026-12-15T11:59:40Z",
+        "last_result_age_s": 20,
+        "duration_ms": 900,
+        "bytes": 590000,
+        "last_success_at": "2026-12-15T11:59:40Z",
+        "next_test_at": "2026-12-15T12:00:40Z",
+        "gate": "ok",
+        "egress": "203.0.113.7",
+        "loc": "NL",
+        "compat": {
+          "c": "o",
+          "sok": 5,
+          "sf": 0,
+          "oks": 8,
+          "len": 8,
+          "eoks": 8,
+          "elen": 8
+        }
+      },
+      {
+        "tag": "utri-ssh",
+        "state": "unknown",
+        "compat": {
+          "c": "",
+          "sok": 0,
+          "sf": 0,
+          "oks": 0,
+          "len": 0,
+          "eoks": 0,
+          "elen": 0
+        }
+      }
+    ],
+    "udp": [
+      {
+        "tag": "proxy-welcome",
+        "state": "healthy",
+        "class": "ok",
+        "compat": {
+          "c": "o",
+          "sok": 1,
+          "sf": 0,
+          "oks": 1,
+          "len": 1,
+          "eoks": 1,
+          "elen": 1
+        }
+      }
+    ]
+  },
+  "tailscale": {
+    "path": "direct",
+    "handshake_age_s": 12,
+    "control_health": "ok",
+    "backend_state": "Running"
+  },
+  "utri": {
+    "state": "stopped",
+    "leases": 0,
+    "open_flows": 0
+  },
+  "counters": {
+    "switches": 2,
+    "failures_by_class": {
+      "path": 3
+    },
+    "fail_open_count": 0,
+    "fail_open_duration_s": 0,
+    "probes": 40,
+    "probe_bytes": 1048576,
+    "probe_errors": 0,
+    "discarded_stale": 0,
+    "dropped_snapshots": 0,
+    "ring_overflow": 0
+  },
+  "outbound": {
+    "xray_gen": "4242:98765",
+    "uplink": {
+      "ts-nano": 100
+    },
+    "downlink": {
+      "ts-nano": 5000
+    }
+  },
+  "process": {
+    "uptime_s": 3600,
+    "rss_kb": 9000,
+    "cpu_pct": 0.4
+  }
+}

@@ -1,0 +1,54 @@
+#!/bin/sh /etc/rc.common
+
+USE_PROCD=1
+START=99
+STOP=1
+
+. /lib/functions.sh
+
+SERVICE_NAME=reverse_ssh
+SSH_BIN=/usr/bin/ssh
+DEFAULT_KEY=/root/.ssh/id_rsa
+DEFAULT_LOCAL_HOST=127.0.0.1
+DEFAULT_LOCAL_PORT=22
+DEFAULT_REMOTE_USER=owrt
+BACKOFF_BIN=/usr/local/sbin/reverse-ssh-backoff
+
+start_relay() {
+    local section="$1"
+    local enabled host key local_host local_port remote_port remote_user bind_interface
+    config_get_bool enabled "$section" enabled 1
+    [ "$enabled" -eq 1 ] || return 0
+    config_get host "$section" host
+    config_get remote_port "$section" remote_port
+    config_get bind_interface "$section" bind_interface
+    config_get remote_user "$section" remote_user "$DEFAULT_REMOTE_USER"
+    config_get key "$section" key "$DEFAULT_KEY"
+    config_get local_host "$section" local_host "$DEFAULT_LOCAL_HOST"
+    config_get local_port "$section" local_port "$DEFAULT_LOCAL_PORT"
+    [ -n "$host" ] && [ -n "$remote_port" ] || return 0
+    if [ "$section" = utri ] && [ "$host" = 203.0.113.10 ]; then
+        [ "$local_host" = 127.0.0.1 ] && [ "$local_port" = 22 ] || return 1
+        procd_open_instance "$section"
+        procd_set_param command "$SSH_BIN" -F /dev/null -4NT -i "$key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes \
+            -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 \
+            -o UserKnownHostsFile=/etc/ssh/utri-control/known_hosts \
+            -o ConnectTimeout=10 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
+            -R "127.0.0.1:${remote_port}:${local_host}:${local_port}" "${remote_user}@${host}"
+        procd_set_param stderr 1
+        procd_set_param respawn 3600 15 0
+        procd_close_instance
+        return 0
+    fi
+    [ "$bind_interface" = "tailscale0" ] || return 0
+    [ "$local_host" = "127.0.0.1" ] && [ "$local_port" = "22" ] || return 0
+    [ -x "$BACKOFF_BIN" ] || { logger -t "$SERVICE_NAME" "$section: missing $BACKOFF_BIN"; return 1; }
+    procd_open_instance "$section"
+    procd_set_param command "$BACKOFF_BIN" "$SSH_BIN" "$key" "$bind_interface" "$remote_port" "$remote_user" "$host"
+    procd_set_param respawn 3600 5 0
+    procd_close_instance
+}
+
+start_service() { config_load "$SERVICE_NAME"; config_foreach start_relay relay; }
+service_triggers() { procd_add_reload_trigger "$SERVICE_NAME"; }

@@ -1,0 +1,14 @@
+Wed Dec 16 20:06:01 2026 daemon.info dnsmasq[1]: time 1797440761
+Wed Dec 16 20:06:01 2026 daemon.info dnsmasq[1]: cache size 1000, 0/19345 cache insertions re-used unexpired cache entries.
+Wed Dec 16 20:06:01 2026 daemon.info dnsmasq[1]: queries forwarded 17399, queries answered locally 55884
+Wed Dec 16 20:06:01 2026 daemon.info dnsmasq[1]: queries answered from stale cache 15322
+Wed Dec 16 20:06:01 2026 daemon.info dnsmasq[1]: pool memory in use 44, max 4840, allocated 6600
+Wed Dec 16 20:06:01 2026 daemon.info dnsmasq[1]: child processes for TCP requests: in use 0, highest since last SIGUSR1 14, max allowed 20.
+Wed Dec 16 20:06:01 2026 daemon.info dnsmasq[1]: server 127.0.0.1#5053: queries sent 10, retried 0, failed 0, nxdomain replies 0, avg. latency 10ms
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq[1]: time 1797440821
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq[1]: cache size 1000, 0/19345 cache insertions re-used unexpired cache entries.
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq[1]: queries forwarded 17399, queries answered locally 55884
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq[1]: queries answered from stale cache 15322
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq[1]: pool memory in use 44, max 4840, allocated 6600
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq[1]: child processes for TCP requests: in use 0, highest since last SIGUSR1 14, max allowed 20.
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq[1]: server 127.0.0.1#5300: queries sent 17399, retried 1402, failed 375, nxdomain replies 3, avg. latency 82ms

@@ -1,0 +1,2 @@
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq[1]: server 127.0.0.1#5053: queries sent 100, retried 1, failed 2, nxdomain replies 3, avg. latency 40ms
+Wed Dec 16 20:07:01 2026 daemon.info dnsmasq[1]: server 127.0.0.1#5054: queries sent 90, retried 0, failed 0, nxdomain replies 5, avg. latency 55ms
