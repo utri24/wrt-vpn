@@ -825,6 +825,16 @@ func TestFinal_F9_V1RefusalWithoutProcess(t *testing.T) {
 	}
 }
 
+func TestArgsNonDefaultPortKeepsHostKeyAlias(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Port = 8080 })
+	a := strings.Join(e.m.Args(), " ")
+	for _, want := range []string{"-p 8080", "HostKeyAlias=1.2.3.4", "StrictHostKeyChecking=yes"} {
+		if !strings.Contains(a, want) {
+			t.Fatalf("args lack %q: %s", want, a)
+		}
+	}
+}
+
 func TestPA_F7_ExecLauncherCapturesStderr(t *testing.T) {
 	h, err := ExecLauncher{}.Start("/bin/sh", []string{"-c", "echo 'Address already in use' >&2; exit 255"})
 	if err != nil {

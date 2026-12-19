@@ -22,6 +22,11 @@ field path and the problem only. Secret files must be regular files (no symlinks
 (UUID, Wi-Fi key of 8-63 printable characters, SSH key, `authorized_keys` lines, `known_hosts`
 lines, crypt hash, Tailscale auth key).
 
+Relay port: `relay.port` is per ISP (some ISPs stall SSH to the relay on port 22, so the relay's
+second port is used). The router inits pass `-o HostKeyAlias=<relay host>`, so a relay
+`known_hosts` file needs only the bare host line (`203.0.113.10 ssh-ed25519 ...`) whatever the
+port; do not add a `[host]:port` line.
+
 Determinism: the same spec and secrets give the same bytes. Members are sorted, ustar, owner
 0:0, mode 0600 or 0644, mtime taken from `serial` (that date at 00:00 UTC plus N seconds),
 gzip header without time stamp and file name. The compressed bytes depend on the zlib of the

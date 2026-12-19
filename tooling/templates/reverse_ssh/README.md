@@ -8,7 +8,9 @@
 
 Each `config relay` section opens one `ssh -R 127.0.0.1:<remote_port>:127.0.0.1:22`
 to a relay. The init holds no relay address and no default host. `option port`
-(default 22) is the relay's sshd port, passed to `ssh -p` on `route wan` sections.
+(default 22) is the relay's sshd port, passed to `ssh -p` on `route wan` sections. The relay port is per ISP. `route wan` also
+passes `-o HostKeyAlias=<host>`, so `/etc/ssh/utri-control/known_hosts` needs only the bare host
+line for any port (without the alias ssh would look up `[host]:port`).
 
 ## `route`
 

@@ -232,6 +232,7 @@ func (m *Manager) Args() []string {
 	a = append(a, "-i", m.o.Key,
 		"-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ExitOnForwardFailure=yes",
 		"-o", "UserKnownHostsFile="+m.o.KnownHosts,
+		"-o", "HostKeyAlias="+m.o.Server, // a bare-host known_hosts entry matches any relay port
 		"-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519",
 		"-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
 		"-D", m.o.SocksAddr, m.target())
