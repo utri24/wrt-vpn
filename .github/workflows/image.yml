@@ -36,7 +36,7 @@ on:
 # A newer commit on a pull request cancels the older run. Tag, master and manual
 # runs are never cancelled by another run: a release must finish.
 concurrency:
-  group: image-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-manual-{0}', github.run_id) || '' }}
+  group: image-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -63,11 +63,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
         run: |
           set -u
           unit=1; build=1; boot=1
           if [ "$EVENT" = pull_request ]; then
-            if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') && [ -n "$files" ]; then
+            # both names of a rename; a truncated list (API cap 3000, or a count that
+            # differs from changed_files) keeps everything on
+            if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)') && [ -n "$files" ] \
+               && n=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' | wc -l) \
+               && [ "$n" -eq "$CHANGED" ] && [ "$CHANGED" -lt 3000 ]; then
               unit=0; build=0; boot=0
               while IFS= read -r f; do
                 case "$f" in

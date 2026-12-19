@@ -22,7 +22,7 @@ on:
 
 # A newer commit on the same pull request cancels the older run.
 concurrency:
-  group: bundle-${{ github.event.pull_request.number || github.ref }}
+  group: bundle-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
