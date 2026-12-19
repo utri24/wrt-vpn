@@ -131,7 +131,7 @@ management_set() {
             s = substr(k, 1, n - 1); o = substr(k, n + 1)
             if (o == "host") h[s] = v; else if (o == "route") r[s] = v; else if (o == "enabled") e[s] = v
         }
-        END { for (s in h) if (r[s] == "wan" && e[s] != "0" && h[s] ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print h[s] }' | sort -u)
+        END { for (s in h) if (r[s] == "wan" && !(tolower(e[s]) ~ /^(0|off|false|no|disabled)$/) && h[s] ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print h[s] }' | sort -u)
     [ -n "$ips" ] || return 1
     for ip in $ips; do
         nft add element inet split management_v4 "{ $ip }" || return 1

@@ -165,10 +165,14 @@ guard that checks exactly what it changes:
 A. Always (idempotent image invariants, also on an upgraded router):
 - dropbear: `PasswordAuth off`, `RootPasswordAuth off` on all interfaces.
 - system timezone `MSK-3` / `Europe/Moscow` (fleet-wide rule).
-- WAN SSH: the guard is the effective configuration, not a rule name: dropbear has no
-  `Interface` restriction (listens on all addresses, port 22), and an enabled firewall
-  rule accepts `tcp` dport 22 from zone `wan` with no source or family restriction;
-  otherwise the script adds `Allow-SSH-WAN` (or re-enables and corrects it).
+- WAN SSH: dropbear has no `Interface` restriction on a port-22 listener (a section with
+  an `Interface` is released only when its port is 22 or unset; a section without one
+  is forced to port 22). The image owns ONE named firewall section `wrt_vpn_wan_ssh`
+  (`name 'Allow-SSH-WAN'`, `src wan`, `proto tcp`, `dest_port 22`, `target ACCEPT`,
+  `enabled 1`, no other option). Every run recreates it with exactly those options and
+  moves it in front of all other rules (`uci reorder` takes a position among all
+  sections of the file), so no foreign rule, not even an earlier REJECT of port 22,
+  can shadow it. Foreign rules are never touched or evaluated.
 
 B. Setup Wi-Fi — the only setup default. Guard: the whole wireless config equals
 OpenWrt's generated default: the script runs `wifi config` against an empty

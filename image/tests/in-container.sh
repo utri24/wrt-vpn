@@ -89,25 +89,34 @@ expect "extra interface section: left alone" cmp -s /etc/config/wireless /tmp/wl
 
 # ----------------------------------------------------------------- WAN SSH rule
 fw_reset() { cp /tmp/firewall.orig /etc/config/firewall; }
-count_allow() { uci show firewall | grep -c "\.name='Allow-SSH-WAN'"; }
-add_rule() { # <name> [option value]...
-	r=$(uci add firewall rule); uci set "firewall.$r.name=$1"; shift
-	uci set "firewall.$r.src=wan"; uci set "firewall.$r.proto=tcp"; uci set "firewall.$r.dest_port=22"; uci set "firewall.$r.target=ACCEPT"
-	while [ $# -ge 2 ]; do uci set "firewall.$r.$1=$2"; shift 2; done
-	uci commit firewall
+# 0-based position of a section among all sections of the firewall file
+sec_pos() { uci -q show firewall | awk -v n="$1" '/^firewall\.[^.=]+=/ { split($0,a,"="); if (substr(a[1],10)==n) { print c; exit } c++ }'; }
+first_rule_pos() { uci -q show firewall | awk '/^firewall\.[^.=]+=/ { split($0,a,"="); if (a[2]=="rule") { print c; exit } c++ }'; }
+own_ok() { # exactly our options, first rule
+	[ "$(uci -q get firewall.wrt_vpn_wan_ssh.name)" = Allow-SSH-WAN ] && [ "$(uci -q get firewall.wrt_vpn_wan_ssh.dest_port)" = 22 ] \
+	&& [ "$(uci -q get firewall.wrt_vpn_wan_ssh.target)" = ACCEPT ] && [ "$(uci -q get firewall.wrt_vpn_wan_ssh.src)" = wan ] \
+	&& [ "$(uci -q show firewall.wrt_vpn_wan_ssh | grep -c '\.')" = 7 ] \
+	&& [ "$(sec_pos wrt_vpn_wan_ssh)" = "$(first_rule_pos)" ]
 }
 fw_reset; run_defaults
-[ "$(count_allow)" = 1 ] && ok "no ssh rule: Allow-SSH-WAN added" || fail "no ssh rule: Allow-SSH-WAN not added"
+own_ok && ok "wrt_vpn_wan_ssh created with exactly its options, first among the rules" || fail "wrt_vpn_wan_ssh missing or wrong"
+cp /etc/config/firewall /tmp/fw.once; run_defaults
+expect "second run changes nothing" cmp -s /etc/config/firewall /tmp/fw.once
+fw_reset
+r=rejectssh; uci set "firewall.$r=rule"; uci set "firewall.$r.name=Reject-SSH"; uci set "firewall.$r.src=wan"; uci set "firewall.$r.proto=tcp"; uci set "firewall.$r.dest_port=22"; uci set "firewall.$r.target=REJECT"
+uci reorder "firewall.$r=$(first_rule_pos)"; uci commit firewall
+[ "$(sec_pos "$r")" = "$(first_rule_pos)" ] || fail "test setup: REJECT rule not first"
 run_defaults
-[ "$(count_allow)" = 1 ] && ok "second run adds no duplicate" || fail "duplicate Allow-SSH-WAN"
-fw_reset; add_rule my-ssh; run_defaults
-[ "$(count_allow)" = 0 ] && ok "unrestricted foreign ssh rule counts" || fail "unrestricted foreign rule ignored"
-for restr in "src_ip 192.0.2.1" "src_mac 00:11:22:33:44:55" "src_port 1000" "family ipv4" "limit 5/minute" "extra --foo" "enabled 0" "dest_ip 192.0.2.9" "weekdays Mon" "mark 0x1"; do
-	fw_reset; add_rule restricted $restr; run_defaults
-	[ "$(count_allow)" = 1 ] && ok "rule with '$restr' does not count" || fail "rule with '$restr' counted as unrestricted"
-done
-fw_reset; add_rule udponly; uci set "firewall.@rule[-1].proto=udp"; uci commit firewall; run_defaults
-[ "$(count_allow)" = 1 ] && ok "udp-only rule does not count" || fail "udp-only rule counted"
+own_ok && [ "$(sec_pos wrt_vpn_wan_ssh)" -lt "$(sec_pos "$r")" ] && ok "an earlier REJECT of port 22 ends up after the image rule" || fail "REJECT rule still shadows the image rule"
+[ "$(uci -q get "firewall.$r.target")" = REJECT ] && ok "foreign rule untouched" || fail "foreign rule changed"
+fw_reset
+r=foreignssh; uci set "firewall.$r=rule"; uci set "firewall.$r.name=Allow-SSH-WAN"; uci set "firewall.$r.src=lan"; uci set "firewall.$r.dest_port=2222"; uci set "firewall.$r.target=ACCEPT"; uci commit firewall
+run_defaults
+[ "$(uci -q get "firewall.$r.src")" = lan ] && [ "$(uci -q get "firewall.$r.dest_port")" = 2222 ] && own_ok && ok "foreign rule named Allow-SSH-WAN left alone" || fail "foreign Allow-SSH-WAN rule touched or ours missing"
+fw_reset
+uci set firewall.wrt_vpn_wan_ssh=rule; uci set firewall.wrt_vpn_wan_ssh.src_ip=192.0.2.1; uci set firewall.wrt_vpn_wan_ssh.target=DROP; uci set firewall.wrt_vpn_wan_ssh.enabled=0; uci commit firewall
+run_defaults
+own_ok && ok "a damaged image rule is rewritten to exactly its options" || fail "damaged image rule not repaired"
 
 # --------------------------------------------------------------------- dropbear
 db() { printf '%b' "$1" > /etc/config/dropbear; run_defaults; }
@@ -122,6 +131,35 @@ db "config dropbear 'main'\n\toption Port '2222'\n"
 db "config dropbear 'main'\n\toption Interface 'lan'\n\nconfig dropbear 'extra'\n\toption Port '2222'\n\toption Interface 'lan'\n"
 [ -z "$(uci -q get dropbear.main.Interface)" ] && [ "$(uci get dropbear.extra.Port)" = 2222 ] && [ "$(uci get dropbear.extra.Interface)" = lan ] \
 	&& ok "dropbear: extra LAN listener on another port is left alone" || fail "dropbear: extra listener touched"
+
+# ------------------------------------------------- wrt-capture relay set (enabled)
+mkdir -p /files-tpl; sed -n '/^management_set() {/,/^}/p' /templates/tproxy-capture/wrt-capture > /tmp/mgmt.sh
+cat > /etc/config/reverse_ssh <<'X'
+config relay 'a'
+	option route 'wan'
+	option host '192.0.2.1'
+config relay 'b'
+	option route 'wan'
+	option enabled 'false'
+	option host '192.0.2.2'
+config relay 'c'
+	option route 'wan'
+	option enabled 'off'
+	option host '192.0.2.3'
+config relay 'd'
+	option route 'wan'
+	option enabled 'yes'
+	option host '192.0.2.4'
+config relay 'e'
+	option route 'wan'
+	option enabled '0'
+	option host '192.0.2.5'
+config relay 'f'
+	option route 'tailscale'
+	option host '100.64.0.9'
+X
+got=$(sh -c 'nft() { echo "$*"; }; . /tmp/mgmt.sh; management_set' | sed 's/.*{ \(.*\) }/\1/' | tr '\n' ' ')
+[ "$got" = "192.0.2.1 192.0.2.4 " ] && ok "capture relay set: enabled parsed like reverse_ssh (false/off/0 disabled)" || fail "capture relay set wrong: $got"
 
 # --------------------------------------------------------------- wrt-vpn-services
 cp /files/etc/init.d/wrt-vpn-services /etc/init.d/wrt-vpn-services; chmod 755 /etc/init.d/wrt-vpn-services

@@ -54,47 +54,31 @@ if [ "$(uci -q get system.@system[0].timezone)" != "MSK-3" ] ||
 	uci commit system
 fi
 
-# WAN SSH. The guard is the effective rule, not a name: an enabled firewall rule
-# that accepts tcp dport 22 from zone wan and carries NO other condition. Only the
-# options name, src, proto (tcp or tcp+udp), dest_port, target and enabled may be
-# present; any source address/port/MAC, family, limit, extra, time, mark, dest,
-# helper or other restriction disqualifies it. Otherwise Allow-SSH-WAN is recreated.
-_ssh_rule_ok() {
-	local s="$1" enabled src dest target dport proto opt
-	config_get_bool enabled "$s" enabled 1
-	[ "$enabled" -eq 1 ] || return 0
-	config_get src "$s" src
-	config_get dest "$s" dest
-	config_get target "$s" target
-	config_get dport "$s" dest_port
-	config_get proto "$s" proto
-	[ "$src" = wan ] && [ -z "$dest" ] && [ "$target" = ACCEPT ] && [ "$dport" = 22 ] || return 0
-	case "$proto" in tcp|"tcp udp"|tcpudp) ;; *) return 0 ;; esac
-	for opt in $(uci -q show "firewall.$s" | sed -n "s/^firewall\.[^.]*\.\([A-Za-z_0-9]*\)=.*/\1/p"); do
-		case "$opt" in name|src|proto|dest_port|target|enabled) ;; *) return 0 ;; esac
-	done
-	SSH_RULE_OK=1
-}
-_ssh_rule_drop() {
-	local s="$1" name
-	config_get name "$s" name
-	[ "$name" = Allow-SSH-WAN ] && uci delete "firewall.$s"
-	return 0
-}
-SSH_RULE_OK=0
-config_load firewall
-config_foreach _ssh_rule_ok rule
-if [ "$SSH_RULE_OK" != 1 ]; then
-	config_load firewall
-	config_foreach _ssh_rule_drop rule
-	r=$(uci add firewall rule)
-	uci set "firewall.$r.name=Allow-SSH-WAN"
-	uci set "firewall.$r.src=wan"
-	uci set "firewall.$r.proto=tcp"
-	uci set "firewall.$r.dest_port=22"
-	uci set "firewall.$r.target=ACCEPT"
-	uci commit firewall
-fi
+# WAN SSH. The image owns ONE named firewall section, wrt_vpn_wan_ssh: tcp dport 22
+# from zone wan, ACCEPT, no other option. It is recreated on every run and moved
+# in front of every other rule, so a foreign rule (even an earlier REJECT of port
+# 22) can neither shadow nor be confused with it. Foreign rules are not touched.
+# uci reorder takes a position among ALL sections of the file (zones, forwardings
+# and rules alike), so the position is the number of sections before the first
+# foreign rule, counted after our own section was removed.
+SSH_RULE=wrt_vpn_wan_ssh
+uci -q delete "firewall.$SSH_RULE"
+uci set "firewall.$SSH_RULE=rule"
+uci set "firewall.$SSH_RULE.name=Allow-SSH-WAN"
+uci set "firewall.$SSH_RULE.src=wan"
+uci set "firewall.$SSH_RULE.proto=tcp"
+uci set "firewall.$SSH_RULE.dest_port=22"
+uci set "firewall.$SSH_RULE.target=ACCEPT"
+uci set "firewall.$SSH_RULE.enabled=1"
+pos=$(uci -q show firewall | awk -v own="$SSH_RULE" '
+	/^firewall\.[^.=]+=/ {
+		split($0, a, "="); name = substr(a[1], 10)
+		if (name == own) next
+		if (a[2] == "rule") { print n + 0; exit }
+		n++
+	}' | head -n 1)
+[ -z "$pos" ] || uci reorder "firewall.$SSH_RULE=$pos"
+uci commit firewall
 
 # ------------------------------------------------------------ B: setup Wi-Fi
 

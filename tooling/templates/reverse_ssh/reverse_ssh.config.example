@@ -6,7 +6,7 @@
 # A section without `route` is a tailscale section only when bind_interface is
 # tailscale0; otherwise it is skipped (never started over the WAN implicitly).
 
-config relay 'wan-relay'
+config relay 'wan_relay'
     option enabled '1'
     option route 'wan'
     option host '203.0.113.10'
@@ -16,7 +16,7 @@ config relay 'wan-relay'
     option local_port '22'
     option key '/root/.ssh/id_rsa'
 
-config relay 'ts-relay'
+config relay 'ts_relay'
     option enabled '1'
     option route 'tailscale'
     option host '100.64.0.22'

@@ -22,5 +22,5 @@ v=$(IMAGE_VERSION=img-1.2.3 "$tmp/r/image/build-image" --print-version)
 echo "ok    build-image version: explicit only"
 
 docker run --rm --platform linux/amd64 \
-	-v "$repo/image/files:/files:ro" -v "$here:/tests:ro" -v "$repo/image/setup-wifi.env:/setup-wifi.env:ro" \
+	-v "$repo/image/files:/files:ro" -v "$here:/tests:ro" -v "$repo/tooling/templates:/templates:ro" -v "$repo/image/setup-wifi.env:/setup-wifi.env:ro" \
 	"$ROOTFS_IMAGE" sh /tests/in-container.sh
