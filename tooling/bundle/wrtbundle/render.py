@@ -142,7 +142,8 @@ def render_network(spec, sec):
         "LAN_PORTS": ports, "LAN_IPADDR": lan["ipaddr"], "LAN_NETMASK": lan["netmask"],
         "WAN_BLOCK": "\n" + blocks + wan_block + "\n", "MODEM_BLOCK": modem_block + ("\n" if modem_block else ""),
         "ROUTES_BLOCK": routes})
-    return tidy(text), (0o600 if wan["proto"] == "pppoe" else 0o644)
+    has_secret = wan["proto"] == "pppoe" or "apn_file" in (spec.get("modem") or {})
+    return tidy(text), (0o600 if has_secret else 0o644)
 
 
 def render_dhcp(spec):
@@ -186,16 +187,19 @@ def render_wireless(spec, sec):
 
 
 def wan_device(spec):
+    """The WAN network device written to /etc/config/network (the physical port)."""
+    return spec.get("wan", {}).get("device", "wan")
+
+
+def wan_egress(spec):
     """The interface WAN traffic leaves through, as nft `oifname` sees it.
 
-    DHCP: the WAN network device (the value render_network writes). PPPoE: netifd
-    names the PPP interface `pppoe-<interface>`, and our WAN interface is `wan`, so
-    traffic leaves through `pppoe-wan`, not through the underlying device.
+    DHCP: the WAN device itself. PPPoE: netifd creates `pppoe-<interface>` on top of
+    the device, and our WAN interface is `wan`, so traffic leaves via `pppoe-wan`.
     """
-    wan = spec.get("wan", {})
-    if wan.get("proto") == "pppoe":
+    if spec.get("wan", {}).get("proto") == "pppoe":
         return "pppoe-wan"
-    return wan.get("device", "wan")
+    return wan_device(spec)
 
 
 def render_firewall(spec, svc):
@@ -417,7 +421,7 @@ def build_members(spec, secrets_dir, carry_over=None):
         if "auth_key_file" in ts and ident == "fresh":
             out.add("etc/tailscale/authkey", sec.read("tailscale.auth_key_file", ts["auth_key_file"], "tskey") + "\n", 0o600)
         if ts.get("force_derp"):
-            out.add("etc/nftables.d/10-tailscale-force-derp.nft", tpl(("nft", "force-derp.nft"), {"PORT": ts.get("port", 41641), "WAN_DEV": wan_device(spec)}))
+            out.add("etc/nftables.d/10-tailscale-force-derp.nft", tpl(("nft", "force-derp.nft"), {"PORT": ts.get("port", 41641), "WAN_DEV": wan_egress(spec)}))
         if "exit_node" in ts:
             out.add("etc/crontabs/root", _read("conf", "crontab-ts-exit"), 0o600)
     if "dns" in spec:
@@ -426,7 +430,7 @@ def build_members(spec, secrets_dir, carry_over=None):
         if item["name"] == "tailscale-mss":
             out.add("etc/nftables.d/12-tailscale-mss.nft", _read("nft", "tailscale-mss.nft"))
         else:
-            out.add("etc/nftables.d/11-camera-wan-only.nft", tpl(("nft", "camera-wan-only.nft"), {"IP": item["ip"], "WAN_DEV": wan_device(spec)}))
+            out.add("etc/nftables.d/11-camera-wan-only.nft", tpl(("nft", "camera-wan-only.nft"), {"IP": item["ip"], "WAN_DEV": wan_egress(spec)}))
 
     if carry_over:
         for name, data in sorted(carry_over.items()):
