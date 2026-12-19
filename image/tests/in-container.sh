@@ -13,11 +13,13 @@ expect() { # <description> <command...>
 	d="$1"; shift
 	if "$@" >/dev/null 2>&1; then ok "$d"; else fail "$d"; fi
 }
+perm() { ls -ld "$1" | awk '{print substr($1, 2, 9)}'; }
 refute() { d="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$d"; else ok "$d"; fi; }
 
 DEFAULTS=/files/etc/uci-defaults/90-wrt-vpn-defaults
 mkdir -p /usr/lib/wrt-vpn /lib/wifi /etc/rc.d
 cp /setup-wifi.env /usr/lib/wrt-vpn/setup-wifi.env
+cp /files/usr/lib/wrt-vpn/invariants.sh /usr/lib/wrt-vpn/invariants.sh
 printf "config system\n\toption hostname OpenWrt\n" > /etc/config/system
 cp /etc/config/firewall /tmp/firewall.orig
 
@@ -163,24 +165,216 @@ got=$(sh -c 'nft() { echo "$*"; }; . /tmp/mgmt.sh; management_set' | sed 's/.*{ 
 
 # --------------------------------------------------------------- wrt-vpn-services
 cp /files/etc/init.d/wrt-vpn-services /etc/init.d/wrt-vpn-services; chmod 755 /etc/init.d/wrt-vpn-services
-mkfake() { # <name> <START>
-	printf '#!/bin/sh /etc/rc.common\nSTART=%s\nEXTRA_COMMANDS=running\nstart() { echo %s >> /tmp/order; }\nrunning() { return 1; }\nstop() { :; }\n' "$2" "$1" > "/etc/init.d/$1"
+mkfake() { # <name> <START>: records start/stop in /tmp/order, running = marker file
+	printf '#!/bin/sh /etc/rc.common\nSTART=%s\nEXTRA_COMMANDS=running\nstart() { echo %s >> /tmp/order; touch /tmp/run.%s; }\nstop() { echo stop-%s >> /tmp/order; rm -f /tmp/run.%s; }\nrunning() { [ -e /tmp/run.%s ]; }\n' "$2" "$1" "$1" "$1" "$1" "$1" > "/etc/init.d/$1"
 	chmod 755 "/etc/init.d/$1"
 }
 mkfake svc-cap 100; mkfake svc-early 18; mkfake svc-mid 20; mkfake svc-late 99; mkfake svc-done 50
 /etc/init.d/svc-done enable
-mkdir -p /etc/wrt-vpn; rm -f /tmp/order
+mkdir -p /etc/wrt-vpn; rm -f /tmp/order /tmp/run.*
 # blank line, comment, trailing comment, CRLF, unknown name, no final newline
 printf 'svc-late\n\n# comment\nsvc-cap  # trailing\r\nnope\nsvc-done\nsvc-mid\nsvc-early' > /etc/wrt-vpn/enabled-services
 /etc/init.d/wrt-vpn-services start >/dev/null 2>&1
-[ "$(tr '\n' ' ' < /tmp/order)" = "svc-cap svc-early svc-mid svc-late " ] \
-	&& ok "services started in rc.d link order (S100 before S18), final unterminated line read, enabled one skipped" \
+[ "$(tr '\n' ' ' < /tmp/order)" = "svc-cap svc-early svc-mid svc-done svc-late " ] \
+	&& ok "services started in rc.d link order (S100 before S18), final unterminated line read, enabled-but-stopped one started" \
 	|| fail "service order/list handling wrong: $(tr '\n' ' ' < /tmp/order)"
 expect "listed services are enabled for later boots" test -e /etc/rc.d/S18svc-early -a -e /etc/rc.d/S99svc-late -a -e /etc/rc.d/S100svc-cap
 refute "unknown service is not created" test -e /etc/init.d/nope
-rm -f /etc/wrt-vpn/enabled-services /tmp/order
+rm -f /tmp/order
+/etc/init.d/wrt-vpn-services start >/dev/null 2>&1
+[ ! -e /tmp/order ] && ok "second run: running services are not started again" || fail "running services restarted: $(tr '\n' ' ' < /tmp/order)"
+rm -f /etc/wrt-vpn/enabled-services /tmp/order /tmp/run.*
 /etc/init.d/wrt-vpn-services start >/dev/null 2>&1
 [ ! -e /tmp/order ] && ok "no list file: nothing is started" || fail "started without a list"
+
+# one-shot table, disabled services stopped, dnsmasq restart after wrt-dns
+for n in wrt-ts-exit utri-socks wrt-dns dnsmasq; do mkfake "$n" 50; done
+printf '#!/bin/sh /etc/rc.common\nSTART=19\nEXTRA_COMMANDS=running\nstart() { echo dnsmasq-start >> /tmp/order; }\nrestart() { echo dnsmasq-restart >> /tmp/order; }\nrunning() { return 0; }\nstop() { :; }\n' > /etc/init.d/dnsmasq
+mkfake xray 90; touch /tmp/run.wrt-ts-exit /tmp/run.utri-socks /tmp/run.xray
+printf 'wrt-ts-exit\nwrt-dns\n' > /etc/wrt-vpn/enabled-services
+rm -f /tmp/order
+/etc/init.d/wrt-vpn-services start >/dev/null 2>&1
+grep -qx wrt-ts-exit /tmp/order && ok "one-shot wrt-ts-exit is started although it reports running" || fail "wrt-ts-exit not run on this boot"
+grep -qx stop-utri-socks /tmp/order && grep -qx stop-xray /tmp/order && ok "running services missing from the list are stopped" || fail "disabled services still running"
+grep -qx dnsmasq-restart /tmp/order && ok "dnsmasq restarted after wrt-dns was started" || fail "no dnsmasq restart after wrt-dns"
+rm -f /tmp/order; /etc/init.d/wrt-vpn-services start >/dev/null 2>&1
+grep -qx dnsmasq-restart /tmp/order && fail "dnsmasq restarted although wrt-dns was already running" || ok "dnsmasq not restarted when wrt-dns already runs"
+rm -f /etc/wrt-vpn/enabled-services /tmp/order /tmp/run.* /etc/init.d/xray /etc/init.d/utri-socks /etc/init.d/wrt-dns /etc/init.d/wrt-ts-exit /etc/init.d/dnsmasq
+rm -f /etc/rc.d/*svc-* /etc/rc.d/*wrt-ts-exit /etc/rc.d/*wrt-dns /etc/rc.d/*xray
+
+# ------------------------------------------------------------ Tailscale enrolment
+mkdir -p /tmp/fakebin /etc/tailscale
+cat > /usr/sbin/tailscale <<'X'
+#!/bin/sh
+# fake tailscale: state in /tmp/ts.state, calls logged in /tmp/ts.calls
+echo "$*" >> /tmp/ts.calls
+case "$1" in
+status) printf '{"BackendState": "%s"}\n' "$(cat /tmp/ts.state)" ;;
+up) [ -e /tmp/ts.upfail ] && exit 1; echo Running > /tmp/ts.state ;;
+set) : ;;
+esac
+X
+chmod 755 /usr/sbin/tailscale
+printf '#!/bin/sh\nprintf "tcp 0 0 127.0.0.1:1083 0.0.0.0:* LISTEN\\ntcp 0 0 127.0.0.1:19090 0.0.0.0:* LISTEN\\n"\n' > /tmp/fakebin/netstat; chmod 755 /tmp/fakebin/netstat
+printf 'config settings settings\n\toption port 41651\nconfig prefs prefs\n\toption hostname lab-a\n\toption exit_node 100.64.0.1\n\toption accept_routes 1\n' > /etc/config/tailscale
+export WRT_TS_LOOP_INTERVAL=1 WRT_TS_LOOP_TRIES=4
+tsloop() { rm -f /tmp/ts.calls /var/run/wrt-vpn-ts-loop.pid; /etc/init.d/wrt-vpn-services tailscale_loop >/dev/null 2>&1; }
+echo NeedsLogin > /tmp/ts.state; printf 'FAKE-KEY\n' > /etc/tailscale/authkey
+PATH=/tmp/fakebin:$PATH tsloop
+grep -q '^up --auth-key=file:/etc/tailscale/authkey' /tmp/ts.calls && grep -q '^set .*--hostname=lab-a' /tmp/ts.calls && grep -q -- '--exit-node=100.64.0.1' /tmp/ts.calls \
+	&& [ ! -e /etc/tailscale/authkey ] && ok "tailscale: enrols with the key file, applies preferences, deletes the key only afterwards" || fail "tailscale enrolment sequence wrong: $(tr '\n' '|' < /tmp/ts.calls)"
+printf 'FAKE-KEY\n' > /etc/tailscale/authkey; echo NeedsLogin > /tmp/ts.state; touch /tmp/ts.upfail
+PATH=/tmp/fakebin:$PATH tsloop
+[ -f /etc/tailscale/authkey ] && ! grep -q '^set ' /tmp/ts.calls && ok "tailscale: failed enrolment keeps the key file" || fail "key file removed or set run after a failed up"
+rm -f /tmp/ts.upfail; echo NeedsLogin > /tmp/ts.state
+tsloop   # no fake netstat: the container has no listener on 1083
+! grep -q '^up' /tmp/ts.calls 2>/dev/null && ok "tailscale: nothing is run before the xray-ts and xray listeners are up" || fail "tailscale up ran without listeners"
+rm -f /etc/tailscale/authkey; echo Running > /tmp/ts.state
+PATH=/tmp/fakebin:$PATH tsloop
+grep -q '^set ' /tmp/ts.calls && ! grep -q '^up' /tmp/ts.calls && ok "tailscale: enrolled node gets only tailscale set (identity keep)" || fail "enrolled node handling wrong"
+echo NeedsLogin > /tmp/ts.state
+PATH=/tmp/fakebin:$PATH tsloop
+! grep -q '^up' /tmp/ts.calls && ! grep -q '^set' /tmp/ts.calls && ok "tailscale: needs login without a key: nothing run" || fail "tailscale acted without a key"
+unset WRT_TS_LOOP_INTERVAL WRT_TS_LOOP_TRIES
+rm -f /usr/sbin/tailscale /tmp/ts.* /tmp/fakebin/netstat /etc/config/tailscale
+
+# ------------------------------------------------------------------ wrt-vpn-early
+cp /files/etc/init.d/wrt-vpn-early /etc/init.d/wrt-vpn-early; chmod 755 /etc/init.d/wrt-vpn-early
+cp /files/usr/sbin/wrt-bundle-apply /usr/sbin/wrt-bundle-apply; chmod 755 /usr/sbin/wrt-bundle-apply
+for n in xray reverse_ssh tailscale other-svc; do mkfake "$n" 50; done
+/etc/init.d/xray enable; /etc/init.d/other-svc enable
+printf 'reverse_ssh\n' > /etc/wrt-vpn/enabled-services
+run_early() { /etc/init.d/wrt-vpn-early start >/dev/null 2>&1; }
+run_early
+expect "early: listed service is enabled" /etc/init.d/reverse_ssh enabled
+refute "early: image service missing from the list is disabled" /etc/init.d/xray enabled
+expect "early: a service outside the image's set is untouched" /etc/init.d/other-svc enabled
+rm -f /etc/wrt-vpn/enabled-services; /etc/init.d/tailscale enable; run_early
+expect "early: no list file: no link is changed" /etc/init.d/tailscale enabled
+rm -f /etc/rc.d/*tailscale /etc/rc.d/*reverse_ssh /etc/rc.d/*xray /etc/init.d/xray /etc/init.d/reverse_ssh /etc/init.d/tailscale /etc/rc.d/*other-svc /etc/init.d/other-svc /etc/init.d/svc-*
+# invariants before the services start
+printf "config dropbear 'main'\n\toption PasswordAuth 'on'\n\toption Port '22'\n\toption Interface 'lan'\n" > /etc/config/dropbear
+cp /tmp/firewall.orig /etc/config/firewall
+run_early
+[ "$(uci -q get dropbear.main.PasswordAuth)" = off ] && [ -z "$(uci -q get dropbear.main.Interface)" ] && [ "$(uci -q get firewall.wrt_vpn_wan_ssh.dest_port)" = 22 ] \
+	&& ok "early: image invariants applied (dropbear key-only, WAN SSH rule)" || fail "early did not apply the invariants"
+# root password
+HASH='$6$wrtsalt$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP'
+printf '%s\n' "$HASH" > /etc/wrt-vpn/root-password-hash
+run_early
+[ "$(awk -F: '$1=="root"{print $2}' /etc/shadow)" = "$HASH" ] && [ "$(awk -F: '$1=="daemon"{print $2}' /etc/shadow)" = '*' ] && [ "$(perm /etc/shadow)" = rw------- ] \
+	&& ok "early: root password hash written, other accounts and mode untouched" || fail "root hash not applied correctly"
+printf 'plain:text with space\n' > /etc/wrt-vpn/root-password-hash; cp /etc/shadow /tmp/shadow.before
+run_early
+expect "early: an invalid hash is ignored" cmp -s /etc/shadow /tmp/shadow.before
+rm -f /etc/wrt-vpn/root-password-hash
+
+# ----------------------------------------------------------- wrt-bundle-apply
+FX=/fixtures
+export WRT_BUNDLE_FOREGROUND=1 WRT_BUNDLE_REBOOT=/tmp/fake-reboot WRT_BUNDLE_REBOOT_DELAY=0
+printf '#!/bin/sh\necho reboot >> /tmp/reboots\n' > /tmp/fake-reboot; chmod 755 /tmp/fake-reboot
+printf 'IMAGE_VERSION=img-0.2.0\n' > /usr/lib/wrt-vpn/build-info
+APPLY=/usr/sbin/wrt-bundle-apply
+reset_bundle_state() {
+	rm -rf /etc/wrt-vpn /etc/xray /etc/wrt-capture.conf /etc/nftables.d/10-test.nft /etc/tailscale /etc/wrt-dns.json /var/lock/wrt-bundle.lock /var/run/wrt-bundle-confirm.pid /tmp/reboots
+	mkdir -p /etc/wrt-vpn
+}
+tree_hash() { find /etc -type f ! -path '/etc/wrt-vpn/backup/*' | sort | xargs md5sum | md5sum; }
+apply() { sh "$APPLY" "$@" >/tmp/apply.out 2>&1; }
+reset_bundle_state
+before=$(tree_hash)
+apply "$FX/a1.tgz"; rc=$?
+[ $rc -ne 0 ] && [ "$(tree_hash)" = "$before" ] && [ ! -e /tmp/reboots ] && ok "apply: a router without bundle-info needs --force-router" || fail "apply without --force-router was not refused"
+apply --force-router "$FX/a1.tgz"; rc=$?
+[ $rc -eq 0 ] && [ "$(cat /etc/xray/config.json)" = '{"fake": "one"}' ] && [ -f /etc/nftables.d/10-test.nft ] && [ "$(perm /etc/tailscale/authkey)" = rw------- ] \
+	&& [ -f /etc/wrt-vpn/confirm.pending ] && [ ! -e /etc/wrt-vpn/apply.journal ] && [ -s /tmp/reboots ] \
+	&& ok "apply: first bundle (--force-router) staged with modes, confirm.pending set, journal removed, reboot requested" || { fail "first apply failed (rc=$rc)"; cat /tmp/apply.out; }
+b1=$(ls /etc/wrt-vpn/backup/*.tgz 2>/dev/null | head -n 1)
+[ -n "$b1" ] && [ -f "${b1%.tgz}.absent" ] && grep -qx etc/xray/config.json "${b1%.tgz}.absent" && ok "backup written with recorded absences" || fail "backup or absence record missing"
+grep -q FAKE-KEY /tmp/apply.out && fail "a secret value was printed" || ok "apply output never shows secret file contents"
+snapA=$(tree_hash)
+apply "$FX/a2.tgz"; rc=$?
+[ $rc -ne 0 ] && [ "$(tree_hash)" = "$snapA" ] && ok "apply: refused while the previous bundle is unconfirmed" || fail "second apply not refused while pending"
+sh "$APPLY" --confirm >/dev/null 2>&1
+[ ! -e /etc/wrt-vpn/confirm.pending ] && ok "--confirm removes confirm.pending" || fail "confirm.pending still there"
+before=$(tree_hash)
+apply "$FX/b1.tgz"; rc=$?
+[ $rc -ne 0 ] && [ "$(tree_hash)" = "$before" ] && grep -q "bundle is for router" /tmp/apply.out && ok "apply: bundle for another router refused, nothing written" || fail "wrong-router bundle not refused"
+apply --force-router "$FX/imgmin.tgz"; rc=$?
+[ $rc -ne 0 ] && grep -q image_min /tmp/apply.out && [ "$(tree_hash)" = "$before" ] && ok "apply: image older than image_min refused" || fail "image_min not enforced"
+rm -rf /etc/wrt-vpn/confirm.pending
+for bad in bad-path traversal absolute dotslash symlink hardlink dir dup mode owner nested badvpn badhash noinfo notgz; do
+	apply "$FX/$bad.tgz"; rc=$?
+	[ $rc -ne 0 ] && [ "$(tree_hash)" = "$before" ] && [ ! -e /etc/wrt-vpn/apply.journal ] && ok "apply: $bad refused before anything was written" || fail "apply: $bad was not refused cleanly"
+done
+# fresh identity, removals, rollback
+printf 'STATE\n' > /etc/tailscale/tailscaled.state; printf 'HOSTKEY\n' > /etc/dropbear/dropbear_ed25519_host_key
+snapA=$(tree_hash)
+rm -f /tmp/reboots; apply "$FX/a2.tgz"; rc=$?
+[ $rc -eq 0 ] && [ "$(cat /etc/xray/config.json)" = '{"fake": "two"}' ] && [ ! -e /etc/wrt-capture.conf ] && [ ! -e /etc/nftables.d/10-test.nft ] && [ -f /etc/wrt-dns.json ] \
+	&& ok "apply: files of the previous bundle removed, new ones written" || { fail "second bundle state wrong"; cat /tmp/apply.out; }
+[ ! -e /etc/tailscale/tailscaled.state ] && [ ! -e /etc/dropbear/dropbear_ed25519_host_key ] && [ ! -e /etc/tailscale/authkey ] && ok "apply: identity=fresh removes Tailscale state and host keys (and the old key file)" || fail "fresh identity removals missing"
+sh "$APPLY" --rollback >/tmp/apply.out 2>&1; rc=$?
+[ $rc -eq 0 ] && [ "$(tree_hash)" = "$snapA" ] && [ ! -e /etc/wrt-vpn/confirm.pending ] && [ ! -e /etc/wrt-vpn/restore.journal ] && ok "--rollback restores files, recorded absences and identity exactly" || { fail "rollback did not restore the previous state"; cat /tmp/apply.out; }
+# a protected identity: a keep bundle without the identity files does not delete them
+reset_bundle_state; apply --force-router "$FX/a1.tgz"; sh "$APPLY" --confirm >/dev/null 2>&1
+printf 'STATE\n' > /etc/tailscale/tailscaled.state
+printf 'etc/tailscale/tailscaled.state\n' >> /etc/wrt-vpn/bundle-files
+apply "$FX/imgok.tgz" >/dev/null 2>&1; sh "$APPLY" --confirm >/dev/null 2>&1
+[ -f /etc/tailscale/tailscaled.state ] && ok "apply: identity files of a previous bundle are never removed by a keep bundle" || fail "identity file removed"
+
+# journal recovery after an interrupted extract
+reset_bundle_state; apply --force-router "$FX/a1.tgz"; sh "$APPLY" --confirm >/dev/null 2>&1
+snapA=$(tree_hash)
+real_tar=$(command -v tar)
+cat > /tmp/fakebin/tar <<X
+#!/bin/sh
+# interrupt the transaction's extraction (tar ... -C /) after one member
+case "\$*" in *"-C /") $real_tar -xzf "\$2" -C / etc/xray/config.json; exit 1 ;; esac
+exec $real_tar "\$@"
+X
+chmod 755 /tmp/fakebin/tar
+PATH=/tmp/fakebin:$PATH apply "$FX/a2.tgz"; rc=$?
+rm -f /tmp/fakebin/tar
+[ $rc -ne 0 ] && [ -f /etc/wrt-vpn/apply.journal ] && [ "$(cat /etc/xray/config.json)" = '{"fake": "two"}' ] && ok "interrupted extract leaves apply.journal and a half-written state" || { fail "interruption simulation failed"; cat /tmp/apply.out; }
+rm -f /tmp/reboots
+run_early
+[ ! -e /etc/wrt-vpn/apply.journal ] && [ "$(tree_hash)" = "$snapA" ] && ok "early: apply.journal restores the backup at boot (files, absences)" || fail "boot recovery of apply.journal incomplete"
+# interrupted restore resumes
+apply "$FX/a2.tgz"; bk=$(sed -n 's/^backup=//p' /etc/wrt-vpn/confirm.pending)
+printf 'backup=%s\n' "$bk" > /etc/wrt-vpn/restore.journal; rm -f /etc/xray/config.json
+run_early
+[ ! -e /etc/wrt-vpn/restore.journal ] && [ ! -e /etc/wrt-vpn/confirm.pending ] && [ "$(tree_hash)" = "$snapA" ] && ok "early: restore.journal is resumed idempotently" || fail "restore.journal not resumed"
+
+# confirm timer
+reset_bundle_state; apply --force-router "$FX/a1.tgz"; sh "$APPLY" --confirm >/dev/null 2>&1
+snapA=$(tree_hash)
+apply "$FX/a2.tgz"; rm -f /tmp/reboots
+WRT_BUNDLE_CONFIRM_SECS=2 sh "$APPLY" --boot >/dev/null 2>&1
+[ -f /etc/wrt-vpn/confirm.pending ] && ok "early: the confirm timer is armed while confirm.pending exists" || fail "pending lost at boot"
+sleep 5
+[ ! -e /etc/wrt-vpn/confirm.pending ] && [ "$(tree_hash)" = "$snapA" ] && [ -s /tmp/reboots ] && ok "unconfirmed bundle: timer expiry restores the previous bundle and reboots once" || fail "timer expiry did not restore"
+rm -f /tmp/reboots
+WRT_BUNDLE_CONFIRM_SECS=2 sh "$APPLY" --boot >/dev/null 2>&1; sleep 4
+[ ! -s /tmp/reboots ] && ok "no pending marker after the restore: no second restore or reboot loop" || fail "restore looped"
+apply "$FX/a2.tgz"; rm -f /tmp/reboots
+WRT_BUNDLE_CONFIRM_SECS=3 sh "$APPLY" --boot >/dev/null 2>&1
+sh "$APPLY" --confirm >/dev/null 2>&1; snapB=$(tree_hash); sleep 5
+[ "$(tree_hash)" = "$snapB" ] && [ ! -s /tmp/reboots ] && ok "--confirm stops the timer: the new bundle stays" || fail "confirm did not stop the timer"
+# lock
+mkdir -p /var/lock/wrt-bundle.lock; echo $$ > /var/lock/wrt-bundle.lock/pid
+apply "$FX/a1.tgz" >/dev/null 2>&1; rc=$?
+[ $rc -ne 0 ] && grep -q "another wrt-bundle operation" /tmp/apply.out && ok "a held lock refuses a second operation" || fail "lock not honoured"
+rm -rf /var/lock/wrt-bundle.lock
+# golden bundle from the real builder
+if [ -f "$FX/golden.tgz" ]; then
+	reset_bundle_state
+	apply --force-router "$FX/golden.tgz"; rc=$?
+	[ $rc -eq 0 ] && [ -f /etc/config/network ] && [ -f /etc/xray/config.json ] && ok "the golden bundle of tooling/bundle passes validation and applies" || { fail "golden bundle rejected"; cat /tmp/apply.out; }
+else
+	fail "golden bundle fixture missing"
+fi
+unset WRT_BUNDLE_FOREGROUND WRT_BUNDLE_REBOOT WRT_BUNDLE_REBOOT_DELAY
 
 echo
 [ "$fails" -eq 0 ] && echo "image tests: all passed" || { echo "image tests: $fails FAILED"; exit 1; }

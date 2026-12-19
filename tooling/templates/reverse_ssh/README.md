@@ -7,7 +7,8 @@
 | `reverse_ssh.config.example` | `/etc/config/reverse_ssh` (written by the bundle, never by the image) |
 
 Each `config relay` section opens one `ssh -R 127.0.0.1:<remote_port>:127.0.0.1:22`
-to a relay. The init holds no relay address and no default host.
+to a relay. The init holds no relay address and no default host. `option port`
+(default 22) is the relay's sshd port, passed to `ssh -p` on `route wan` sections.
 
 ## `route`
 

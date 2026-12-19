@@ -118,18 +118,22 @@ reinstalled=$(LC_ALL=C comm -12 "$work/removed.sorted" "$work/installed-names.tx
 [ -z "$reinstalled" ] && ok "no removed.txt package is installed" || fail "removed.txt packages installed: $(echo $reinstalled)"
 
 # ------------------------------------------ 3. no startup links of ours
+# Exactly two overlay inits are enabled: wrt-vpn-early (15) and wrt-vpn-services (99).
 badlinks=""
 sawowner=0
+sawearly=0
 for l in "$root"/etc/rc.d/[SK][0-9]*; do
 	[ -e "$l" ] || [ -L "$l" ] || continue
 	b=${l##*/}; name=$(printf '%s' "${b#?}" | sed 's/^[0-9]*//')
 	if [ "$name" = wrt-vpn-services ]; then [ "${b:0:1}" = S ] && sawowner=1; continue; fi
+	if [ "$name" = wrt-vpn-early ]; then [ "${b:0:1}" = S ] && sawearly=1; continue; fi
 	for ours in xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns mwan3 https-dns-proxy $init_dests; do
 		[ "$name" = "$ours" ] && badlinks="$badlinks $b"
 	done
 done
 [ -z "$badlinks" ] && ok "no startup link for fleet services in /etc/rc.d" || fail "startup links present:$badlinks"
 [ "$sawowner" = 1 ] && ok "wrt-vpn-services has its start link" || fail "wrt-vpn-services is not enabled"
+[ "$sawearly" = 1 ] && ok "wrt-vpn-early has its start link" || fail "wrt-vpn-early is not enabled"
 
 # the Wi-Fi default guard re-runs this generator on an empty config directory
 if [ "$(grep -c 'uci\.cursor()' "$root/lib/wifi/mac80211.uc" 2>/dev/null)" = 1 ] && [ -x "$root/usr/bin/ucode" ]; then

@@ -1,0 +1,89 @@
+#!/bin/sh /etc/rc.common
+# Early boot of the bundle mechanism (docs/plans/bundle.md, image changes 1a-1e).
+# START=15: after boot (10), before firewall (19), network (20) and dropbear (50).
+# Every delivery path of a bundle (sysupgrade -f, LuCI restore, wrt-bundle-apply) ends
+# in this one boot sequence:
+#   a. unfinished apply or restore: restore the backup the journal names
+#   b. confirm.pending: start the detached confirm timer (restores after 10 minutes)
+#   c. image invariants (dropbear key-only, WAN SSH rule), before the services start
+#   d. root password hash from /etc/wrt-vpn/root-password-hash
+#   e. startup links: enable what /etc/wrt-vpn/enabled-services lists, disable the
+#      other services of the image
+# Services whose links are created here for the first time are started by
+# wrt-vpn-services (99): rc lists links before this script runs.
+
+START=15
+STOP=1
+
+W=/etc/wrt-vpn
+LIST=$W/enabled-services
+HASH=$W/root-password-hash
+INITD=/etc/init.d
+# the image's own service set (also check-image's list); other init scripts are never touched
+OURS="xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns"
+
+_log() { logger -t wrt-vpn-early "$*"; }
+
+_root_password() {
+	local h tmp
+	[ -f "$HASH" ] || return 0
+	h=$(head -n 1 "$HASH" | tr -d '\r\n')
+	# crypt(3) string: $id$[params$]salt$hash, printable, no colon or space
+	case "$h" in
+	'$'[0-9a-z]*'$'*) ;;
+	*) _log "root-password-hash: unsupported format, ignored"; return 0 ;;
+	esac
+	case "$h" in *[!A-Za-z0-9./\$,=+-]*) _log "root-password-hash: invalid characters, ignored"; return 0 ;; esac
+	[ "$(awk -F: '$1=="root"{print $2}' /etc/shadow)" = "$h" ] && return 0
+	tmp=/etc/shadow.wrt-vpn.$$
+	if ( umask 077; HASH_NEW="$h" awk -F: 'BEGIN { OFS = ":" } $1 == "root" { $2 = ENVIRON["HASH_NEW"] } { print }' /etc/shadow > "$tmp" ) &&
+		chmod 600 "$tmp" && sync && mv "$tmp" /etc/shadow; then
+		_log "root password updated from $HASH"
+	else
+		rm -f "$tmp"
+		_log "root password update failed"
+	fi
+	return 0
+}
+
+_names() { # valid, installed service names from the list
+	local line name
+	while IFS= read -r line || [ -n "$line" ]; do
+		name=${line%%#*}
+		name=$(printf '%s' "$name" | tr -d ' \t\r')
+		[ -n "$name" ] || continue
+		case "$name" in *[!A-Za-z0-9_.-]*) continue ;; esac
+		[ -x "$INITD/$name" ] && printf '%s\n' "$name"
+	done < "$LIST"
+}
+
+_links() {
+	local name s listed
+	[ -r "$LIST" ] || return 0
+	listed=" $(_names | tr '\n' ' ')"
+	for name in $listed; do
+		case "$name" in wrt-vpn-services|wrt-vpn-early) continue ;; esac
+		"$INITD/$name" enabled || "$INITD/$name" enable || _log "$name: enable failed"
+	done
+	for s in $OURS; do
+		[ -x "$INITD/$s" ] || continue
+		case "$listed" in *" $s "*) continue ;; esac
+		if "$INITD/$s" enabled; then
+			"$INITD/$s" disable && _log "$s: disabled (not in enabled-services)"
+		fi
+	done
+}
+
+start() {
+	mkdir -p "$W"
+	[ -x /usr/sbin/wrt-bundle-apply ] && /usr/sbin/wrt-bundle-apply --boot
+	if [ -r /usr/lib/wrt-vpn/invariants.sh ]; then
+		. /usr/lib/wrt-vpn/invariants.sh
+		wrt_vpn_invariants
+	fi
+	_root_password
+	_links
+	return 0
+}
+
+stop() { return 0; }

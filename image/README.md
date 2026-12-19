@@ -24,11 +24,36 @@ release (repository secret `PUBLIC_DENYLIST` is required for tag builds).
 
 ImageBuilder enables every init script it finds in the rootfs that is not in
 `DISABLED_SERVICES`, so `build-image` disables every init script named in
-`overlay.list` except `wrt-vpn-services` (plus `mwan3` and `https-dns-proxy`).
+`overlay.list` except `wrt-vpn-early` and `wrt-vpn-services` (plus `mwan3` and
+`https-dns-proxy`); `check-image` expects exactly those two start links.
+
+## Bundle mechanism (image part, [bundle plan](../docs/plans/bundle.md))
+
+Every delivery path of a per-router bundle (`sysupgrade -n -f`, LuCI "Restore backup",
+`wrt-bundle-apply`) ends in the same boot sequence:
+
+| Piece | Role |
+| --- | --- |
+| `/etc/init.d/wrt-vpn-early` (START=15) | recovers an interrupted apply or restore from the journals, arms the confirm timer, runs the image invariants, writes the root password hash, enables the services of `/etc/wrt-vpn/enabled-services` and disables the other image services |
+| `/usr/lib/wrt-vpn/invariants.sh` | dropbear key-only, time zone, `wrt_vpn_wan_ssh` rule; shared by `wrt-vpn-early` and `90-wrt-vpn-defaults` |
+| `/etc/init.d/wrt-vpn-services` (START=99) | starts listed services that are not running (one-shot `wrt-ts-exit` every boot), stops disabled ones, restarts dnsmasq after `wrt-dns`, Tailscale enrolment and `tailscale set` loop |
+| `/usr/sbin/wrt-bundle-apply` | validates, backs up, stages and confirms/rolls back a bundle (below) |
+
+`wrt-bundle-apply [--force-router] <bundle.tar.gz>` validates the whole archive first
+(canonical members, allowed paths, router, `image_min`, content hash), then runs detached:
+backup (`/etc/wrt-vpn/backup/<serial>-<time>.tgz` plus `.absent`, newest 3 kept),
+`apply.journal`, removal of the previous bundle's files (identity files stay), identity
+removals for `identity=fresh`, extract, `confirm.pending`, reboot. After the reboot the
+operator runs `wrt-bundle-apply --confirm`; after 10 minutes without it the previous backup
+is restored and the router reboots once. `wrt-bundle-apply --rollback` restores on demand.
+Test-only environment hooks: `WRT_BUNDLE_FOREGROUND`, `WRT_BUNDLE_CONFIRM_SECS`,
+`WRT_BUNDLE_REBOOT`, `WRT_BUNDLE_REBOOT_DELAY`, `WRT_TS_LOOP_INTERVAL`, `WRT_TS_LOOP_TRIES`.
 
 Tests: `image/tests/run-tests` (needs docker; run by CI before the build) runs the
-first-boot defaults script and `wrt-vpn-services` in an OpenWrt 25.12.6 rootfs
-container, and checks the version rule of `build-image`. The version is never
+first-boot defaults script, `wrt-vpn-early`, `wrt-vpn-services` and `wrt-bundle-apply`
+(validation, apply, journals, confirm timer, rollback; archives from
+`image/tests/make-fixtures` and the golden bundle of `tooling/bundle`) in an OpenWrt
+25.12.6 rootfs container, and checks the version rule of `build-image`. The version is never
 found from HEAD's tags: the workflow passes the `img-*` tag as `IMAGE_VERSION`.
 
 Migration for existing routers (the bundle writes both): `/etc/utri-socks.conf`

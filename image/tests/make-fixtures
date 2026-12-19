@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Writes the bundle archives used by in-container.sh into a directory (argv[1]).
+
+Good bundles follow the canonical format of docs/plans/bundle.md (ustar, owner 0:0,
+mode 0600/0644, content_sha256 over "<sha256>  <name>" lines of every member except
+bundle-info, sorted). The bad ones each break exactly one rule. Standard library only;
+values are fake and documentation-only.
+"""
+import gzip
+import hashlib
+import io
+import os
+import sys
+import tarfile
+
+MTIME = 1798156800  # 2026-12-25, fixed
+
+
+def content_hash(members):
+    lines = ""
+    for name in sorted(members):
+        if name == "etc/wrt-vpn/bundle-info":
+            continue
+        lines += "%s  %s\n" % (hashlib.sha256(members[name][0]).hexdigest(), name)
+    return hashlib.sha256(lines.encode()).hexdigest()
+
+
+def write(path, entries, raw=False):
+    """entries: list of (TarInfo, bytes|None)."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+        for ti, data in entries:
+            tf.addfile(ti, io.BytesIO(data) if data is not None else None)
+    with open(path, "wb") as raw_f:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, mtime=0) as gz:
+            gz.write(buf.getvalue())
+
+
+def ti(name, size=0, mode=0o644, uid=0, gid=0, typ=tarfile.REGTYPE, link=""):
+    t = tarfile.TarInfo(name)
+    t.size, t.mode, t.uid, t.gid, t.mtime, t.type = size, mode, uid, gid, MTIME, typ
+    t.linkname = link
+    return t
+
+
+def bundle(router, serial, files, identity="keep", image_min="", hash_override=None,
+           skip_info=False, extra=None):
+    """files: {name: (bytes, mode)}"""
+    members = dict(files)
+    members["etc/wrt-vpn/enabled-services"] = members.get("etc/wrt-vpn/enabled-services", (b"reverse_ssh\n", 0o644))
+    listed = sorted(set(members) | {"etc/wrt-vpn/bundle-info"})
+    members["etc/wrt-vpn/bundle-files"] = (("\n".join(listed) + "\n").encode(), 0o644)
+    info = "router=%s\nbundle_version=1\nserial=%s\ncreated=2026-12-25T00:00:00Z\nimage=img-0.2.0\nimage_min=%s\nidentity=%s\n" % (router, serial, image_min, identity)
+    members["etc/wrt-vpn/bundle-info"] = (b"", 0o644)
+    h = hash_override or content_hash(members)
+    members["etc/wrt-vpn/bundle-info"] = ((info + "content_sha256=%s\n" % h).encode(), 0o644)
+    entries = [(ti(n, len(members[n][0]), members[n][1]), members[n][0]) for n in sorted(members)]
+    return entries, members
+
+
+def main(out):
+    os.makedirs(out, exist_ok=True)
+    base = {
+        "etc/xray/config.json": (b'{"fake": "one"}\n', 0o644),
+        "etc/wrt-capture.conf": (b"INTERVAL=120\n", 0o644),
+        "etc/nftables.d/10-test.nft": (b"# test snippet\n", 0o644),
+        "etc/tailscale/authkey": (b"FAKE-KEY-ONE\n", 0o600),
+    }
+    e, _ = bundle("lab-a", "2026-12-19.1", base, identity="keep")
+    write(out + "/a1.tgz", e)
+    a2 = {
+        "etc/xray/config.json": (b'{"fake": "two"}\n', 0o644),
+        "etc/wrt-dns.json": (b"{}\n", 0o644),
+        "etc/wrt-vpn/enabled-services": (b"reverse_ssh\nxray\n", 0o644),
+    }
+    e, _ = bundle("lab-a", "2026-12-19.2", a2, identity="fresh")
+    write(out + "/a2.tgz", e)
+    e, _ = bundle("lab-b", "2026-12-19.1", base)
+    write(out + "/b1.tgz", e)
+    e, _ = bundle("lab-a", "2026-12-19.3", base, image_min="img-9.0.0")
+    write(out + "/imgmin.tgz", e)
+    e, _ = bundle("lab-a", "2026-12-19.4", base, image_min="img-0.1.0")
+    write(out + "/imgok.tgz", e)
+    e, _ = bundle("lab-a", "2026-12-19.5", base, hash_override="0" * 64)
+    write(out + "/badhash.tgz", e)
+    e, _ = bundle("lab-a", "2026-12-19.6", base)
+    e = [x for x in e if x[0].name != "etc/wrt-vpn/bundle-info"]
+    write(out + "/noinfo.tgz", e)
+
+    # one broken rule each, on top of a valid bundle
+    def broken(name, mutate):
+        entries, _ = bundle("lab-a", "2026-12-19.7", base)
+        write(out + "/" + name + ".tgz", mutate(list(entries)))
+
+    broken("bad-path", lambda e: e + [(ti("etc/passwd", 2), b"x\n")])
+    broken("traversal", lambda e: e + [(ti("etc/config/../passwd", 2), b"x\n")])
+    broken("absolute", lambda e: e + [(ti("/etc/config/x", 2), b"x\n")])
+    broken("dotslash", lambda e: e + [(ti("./etc/config/x", 2), b"x\n")])
+    broken("symlink", lambda e: e + [(ti("etc/config/link", 0, typ=tarfile.SYMTYPE, link="/etc/passwd"), None)])
+    broken("hardlink", lambda e: e + [(ti("etc/config/hl", 0, typ=tarfile.LNKTYPE, link="etc/xray/config.json"), None)])
+    broken("dir", lambda e: e + [(ti("etc/config", 0, mode=0o755, typ=tarfile.DIRTYPE), None)])
+    broken("dup", lambda e: e + [(ti("etc/xray/config.json", 2), b"x\n")])
+    broken("mode", lambda e: e + [(ti("etc/config/x", 2, mode=0o755), b"x\n")])
+    broken("owner", lambda e: e + [(ti("etc/config/x", 2, uid=1000, gid=1000), b"x\n")])
+    broken("nested", lambda e: e + [(ti("etc/xray/sub/x", 2), b"x\n")])
+    broken("badvpn", lambda e: e + [(ti("etc/wrt-vpn/backup/x", 2), b"x\n")])
+    with open(out + "/notgz.tgz", "wb") as f:
+        f.write(b"not an archive\n")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

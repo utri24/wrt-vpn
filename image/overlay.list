@@ -55,7 +55,10 @@
 
 # Image-owned files (image/files)
 0755 /etc/uci-defaults/90-wrt-vpn-defaults repo:image/files/etc/uci-defaults/90-wrt-vpn-defaults
+0755 /etc/init.d/wrt-vpn-early         repo:image/files/etc/init.d/wrt-vpn-early
 0755 /etc/init.d/wrt-vpn-services      repo:image/files/etc/init.d/wrt-vpn-services
+0755 /usr/sbin/wrt-bundle-apply        repo:image/files/usr/sbin/wrt-bundle-apply
+0644 /usr/lib/wrt-vpn/invariants.sh    repo:image/files/usr/lib/wrt-vpn/invariants.sh
 0644 /etc/sysupgrade.conf              repo:image/files/etc/sysupgrade.conf
 0644 /etc/wrt-vpn/README               repo:image/files/etc/wrt-vpn/README
 0644 /usr/lib/wrt-vpn/setup-wifi.env   repo:image/setup-wifi.env
