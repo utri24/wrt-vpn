@@ -245,7 +245,7 @@ outside the kept `/etc/wrt-vpn/`.
    `baseline-lab2.txt` package in `base.txt` or `removed.txt`.
 3. No startup links for our services in the built rootfs: `/etc/rc.d/` holds no
    `S*`/`K*` link to `xray`, `xray-ts`, `tailscale`, `wrt-priority2`, `wrt-capture`,
-   `wrt-ts-exit`, `reverse_ssh`, `utri-socks`, `wrt-dns-vpn-endpoint`, `wrt-dns`, `mwan3`,
+   `wrt-ts-exit`, `reverse_ssh`, `utri-socks`, `wrt-dns-vpn-endpoint`, `wrt-dns`, `qmi-bearer-reset`, `qmi-lte-watchdog`, `mwan3`,
    `https-dns-proxy` (ImageBuilder creates links for package services at build time;
    ours are overlay files, the two packages are in `DISABLED_SERVICES`). The only link of
    ours is `wrt-vpn-services`.

@@ -23,6 +23,7 @@ on:
       - 'tooling/templates/utri-socks/**'
       - 'tooling/templates/dns-vpn-endpoint/**'
       - 'tooling/templates/wrt-dns/**'
+      - 'tooling/templates/lte-qmi/**'
       - 'tooling/bundle/**'
       - '.github/workflows/image.yml'
 

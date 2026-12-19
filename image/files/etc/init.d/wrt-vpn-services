@@ -26,7 +26,7 @@ SELF=wrt-vpn-services
 # services whose `start` is run on every boot (no long-running process to detect)
 ONESHOT="wrt-ts-exit"
 # the image's own service set; anything else is never stopped
-OURS="xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns"
+OURS="xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns mwan3 qmi-bearer-reset qmi-lte-watchdog"
 TS_BIN=/usr/sbin/tailscale
 TS_AUTHKEY=/etc/tailscale/authkey
 TS_LOOP_PID=/var/run/wrt-vpn-ts-loop.pid

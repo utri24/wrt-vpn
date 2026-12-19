@@ -15,7 +15,7 @@ class PathRules(unittest.TestCase):
                   "etc/xray-ts/config.json", "etc/wrt-priority.json", "etc/wrt-priority/x", "etc/wrt-endpoint/template.json",
                   "etc/wrt-capture.conf", "etc/wrt-dns.json", "etc/utri-socks.conf", "etc/wrt-ts-exit.conf",
                   "etc/wrt-linkmon.conf", "etc/nftables.d/10-x.nft", "etc/tailscale/tailscaled.state", "etc/tailscale/authkey",
-                  "etc/crontabs/root", "etc/wrt-vpn/enabled-services", "etc/wrt-vpn/bundle-info",
+                  "etc/crontabs/root", "etc/mwan3.user", "etc/wrt-vpn/enabled-services", "etc/wrt-vpn/bundle-info",
                   "etc/wrt-vpn/root-password-hash", "etc/wrt-vpn/bundle-files"):
             self.assertIsNone(paths.path_problem(n), n)
 
@@ -47,6 +47,25 @@ class PathRules(unittest.TestCase):
         self.assertEqual(awk, paths.ALLOWED_PATTERNS)
         seg = re.search(r'seg = "(.*)"', text).group(1)
         self.assertEqual(seg, paths.SEG)
+
+
+class ServiceLists(unittest.TestCase):
+    def test_ours_lists_agree(self):
+        """The image's own service set is spelled out in several scripts; all must match."""
+        root = os.path.join(support.BUNDLE_DIR, "..", "..", "image")
+        files = ["files/usr/sbin/wrt-bundle-apply", "files/etc/init.d/wrt-vpn-early", "files/etc/init.d/wrt-vpn-services",
+                 "tests/qemu/guest.sh"]
+        sets = {}
+        for f in files:
+            with open(os.path.join(root, f)) as fh:
+                m = re.search(r'^OURS="([^"]*)"', fh.read(), re.M)
+            self.assertIsNotNone(m, f)
+            sets[f] = sorted(m.group(1).split())
+        first = sets[files[0]]
+        for f in files:
+            self.assertEqual(sets[f], first, f)
+        for s in ("mwan3", "qmi-bearer-reset", "qmi-lte-watchdog"):
+            self.assertIn(s, first)
 
 
 if __name__ == "__main__":

@@ -2,8 +2,10 @@
 
 Supported keywords: type (object, array, string, integer, boolean), properties,
 required, additionalProperties (only `false` is meaningful: unknown keys are
-rejected), items, minItems, maxItems, enum, pattern, minimum, maximum, $ref to
-"#/definitions/<name>". Errors carry a field path and a reason and never the value.
+rejected), items, minItems, maxItems, enum, pattern, minimum, maximum, anyOf (a value
+valid for at least one alternative; the error is the shape error of the first alternative
+whose type matches, else a "wrong type" message), $ref to "#/definitions/<name>". Errors
+carry a field path and a reason and never the value.
 """
 import re
 
@@ -21,6 +23,8 @@ def validate(value, schema, root=None, path="$"):
     """Returns a list of (field path, problem)."""
     root = root if root is not None else schema
     schema = _ref(schema, root)
+    if "anyOf" in schema:
+        return _any_of(value, schema["anyOf"], root, path)
     t = schema.get("type")
     errs = []
     if t == "object":
@@ -65,6 +69,25 @@ def validate(value, schema, root=None, path="$"):
     else:
         raise ValueError("unsupported schema type at " + path)
     return errs
+
+
+_PY_TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int}
+
+
+def _any_of(value, alternatives, root, path):
+    first = None
+    for alt in alternatives:
+        errs = validate(value, alt, root, path)
+        if not errs:
+            return []
+        want = _ref(alt, root).get("type")
+        ok_type = isinstance(value, _PY_TYPES[want]) and not (want == "integer" and isinstance(value, bool))
+        if ok_type and first is None:
+            first = errs
+    if first is not None:
+        return first
+    kinds = [_ref(a, root).get("type") for a in alternatives]
+    return [(path, "must be one of the types: " + ", ".join(kinds))]
 
 
 def _fmt(schema):

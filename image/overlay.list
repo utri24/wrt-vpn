@@ -38,6 +38,14 @@
 0755 /etc/init.d/wrt-ts-exit           repo:tooling/templates/ts-exit/wrt-ts-exit.init
 0755 /etc/hotplug.d/iface/95-wrt-ts-exit repo:tooling/templates/ts-exit/hotplug-iface-wrt-ts-exit
 
+# QMI LTE modem and uplink reconnect (installed, disabled; a bundle with a qmi modem or
+# an mwan3 section enables them and writes /etc/config/wrt_lte and /etc/mwan3.user)
+0755 /etc/hotplug.d/net/01-rename-wwan repo:tooling/templates/lte-qmi/hotplug-net-rename-wwan
+0755 /etc/init.d/qmi-bearer-reset      repo:tooling/templates/lte-qmi/qmi-bearer-reset.init
+0755 /etc/init.d/qmi-lte-watchdog      repo:tooling/templates/lte-qmi/qmi-lte-watchdog.init
+0755 /usr/local/sbin/qmi-lte-recover   repo:tooling/templates/lte-qmi/qmi-lte-recover
+0755 /usr/local/sbin/wrt-ts-reconnect  repo:tooling/templates/lte-qmi/wrt-ts-reconnect
+
 # Management and data-plane SSH
 0755 /etc/init.d/reverse_ssh           repo:tooling/templates/reverse_ssh/reverse_ssh.init
 0755 /usr/local/sbin/reverse-ssh-backoff repo:tooling/templates/reverse_ssh/reverse-ssh-backoff

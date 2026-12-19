@@ -1,0 +1,20 @@
+#!/bin/sh
+# /etc/mwan3.user, written by the bundle (section mwan3). mwan3's hotplug hook runs it
+# with `env -i` on every uplink event of an mwan3 interface: only ACTION, INTERFACE and
+# DEVICE are set and PATH is empty. Only the tracker events matter here:
+#   connected / disconnected   tracking found the uplink reachable / unreachable
+# After an uplink change tailscaled must leave the dead uplink at once
+# (wrt-ts-reconnect: rebind + xray-ts restart, rate limited).
+PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+case "${ACTION:-}" in
+connected|disconnected) ;;
+*) exit 0 ;;
+esac
+
+case "${INTERFACE:-}:${ACTION:-}" in
+@EVENTS@
+esac
+
+exit 0

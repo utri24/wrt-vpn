@@ -1,0 +1,22 @@
+#!/bin/sh
+# Install as /etc/hotplug.d/net/01-rename-wwan.
+# Renames the QMI modem netdev (wwan0, wwan1, ...) to `modem`, so that nft rules
+# (`oifname "modem"`) and routing rules can name it. Acts only on a router whose
+# bundle wrote /etc/config/wrt_lte (section main); everything else is left alone.
+#
+# The rename is safe because netifd's qmi.sh looks the netdev up by the QMI control
+# device (/dev/cdc-wdmN), not by name. Link state is left to netifd: forcing the
+# device up here races the QMI data-format setup during boot and can leave LTE
+# half-initialised.
+[ "$ACTION" = "add" ] || exit 0
+case "$DEVICENAME" in
+wwan[0-9]*) ;;
+*) exit 0 ;;
+esac
+uci -q get wrt_lte.main >/dev/null || exit 0
+# only the first QMI netdev takes the name
+[ ! -e /sys/class/net/modem ] || exit 0
+ip link set "$DEVICENAME" down 2>/dev/null
+ip link set "$DEVICENAME" name modem 2>/dev/null
+# Leave link-state changes to netifd/qmi.sh.
+logger -t rename-wwan "renamed $DEVICENAME -> modem (left down for netifd)"

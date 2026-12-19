@@ -8,7 +8,7 @@
 
 FX=/root/qemu-test
 W=/etc/wrt-vpn
-OURS="xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns"
+OURS="xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns mwan3 qmi-bearer-reset qmi-lte-watchdog"
 fails=0
 ok()   { echo "ok    $*"; }
 fail() { echo "FAIL  $*"; fails=$((fails + 1)); }

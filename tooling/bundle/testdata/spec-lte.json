@@ -1,0 +1,77 @@
+{
+  "router": {"id": "lab2", "hostname": "lab2"},
+  "serial": "2026-12-19.2",
+  "image": "img-0.2.0",
+  "identity": "fresh",
+  "authorized_keys_file": "authorized_keys",
+  "wan": {"proto": "dhcp", "macaddr": "02:00:00:00:00:12", "metric": 100, "peerdns": false, "dns": ["1.1.1.1", "9.9.9.9"]},
+  "modem": {
+    "proto": "qmi", "device": "/dev/cdc-wdm0", "interface": "lte", "metric": 500,
+    "apn_file": "lte-apn", "pin_file": "lte-pin", "username_file": "lte-user", "password_file": "lte-pass", "auth": "chap",
+    "peerdns": false, "delegate": false, "dns": ["1.1.1.1", "8.8.8.8"]
+  },
+  "lan": {
+    "ipaddr": "172.31.4.1",
+    "netmask": "255.255.255.0",
+    "dhcp": {"start": 100, "limit": 100, "leasetime": "12h"},
+    "static_leases": [{"name": "lab-nas", "mac": "02:00:00:00:00:13", "ip": "172.31.4.20"}],
+    "routes": [
+      {"target": "192.168.10.0", "netmask": "255.255.255.0", "gateway": "172.31.4.164"},
+      {"interface": "wan", "target": "172.31.1.1", "netmask": "255.255.255.255", "gateway": "172.31.1.1", "metric": 7},
+      {"interface": "wan", "target": "172.31.1.1", "netmask": "255.255.255.255", "gateway": "172.31.1.1", "metric": 7, "table": 1}
+    ]
+  },
+  "ip_rules": [
+    {"dest": "100.64.0.0/10", "lookup": 52, "priority": 1000},
+    {"src": "172.31.4.0/24", "mark": "0x10000/0x10000", "lookup": 100, "priority": 1500}
+  ],
+  "wifi": {
+    "2g": {"path": "platform/soc/1e140000.pcie/pci0000:00/0000:00:00.0/0000:01:00.0", "ssid": "lab-lte-2g", "key_file": "wifi-key", "channel": "6",
+            "sta": [{"ssid": "upstream-lab", "key_file": "wifi-key", "network": "uplink", "metric": 25, "defaultroute": false, "peerdns": false}]}
+  },
+  "relay": {
+    "host": "203.0.113.10",
+    "port": 8080,
+    "remote_user": "owrt",
+    "remote_port": 2402,
+    "route": "wan",
+    "key_file": "relay-key",
+    "known_hosts_file": "relay-known-hosts",
+    "socks": {"remote_user": "lab2-socks", "key_file": "socks-key", "known_hosts_file": "relay-known-hosts", "local_port": 1088}
+  },
+  "hub": {
+    "ipv4": "198.51.100.7",
+    "tailnet_ipv4": "100.64.0.1",
+    "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "short_id": "0123456789abcdef",
+    "sni": "www.example.com",
+    "vision_uuid_file": "vision-uuid",
+    "ts_nano_uuid_file": "nano-uuid",
+    "ts_nano_encryption_file": "nano-encryption"
+  },
+  "tailscale": {
+    "port": 41649,
+    "auth_key_file": "tailscale-authkey",
+    "exit_node": "100.64.0.1",
+    "ts_exit": {"p_tailnet": 1355, "p_marked": 1360, "p_unreach": 1361, "p_skip": 1365, "skip_target": 2001}
+  },
+  "mwan3": {
+    "mmx_mask": "0x3F00",
+    "interfaces": [
+      {"name": "wan", "trackers": ["1.1.1.1", "9.9.9.9"], "reliability": 1, "count": 1, "timeout": 2, "interval": 5, "down": 5, "up": 10},
+      {"name": "lte", "trackers": ["1.1.1.1", "9.9.9.9"], "reliability": 1, "count": 1, "timeout": 5, "interval": 15, "down": 3, "up": 5}
+    ],
+    "members": [
+      {"interface": "wan", "metric": 1, "weight": 3},
+      {"name": "lte_backup", "interface": "lte", "metric": 2, "weight": 2}
+    ],
+    "policies": [{"name": "wan_failover", "members": ["wan_m1_w3", "lte_backup"], "last_resort": "unreachable"}],
+    "rules": [{"dest_ip": "0.0.0.0/0", "policy": "wan_failover"}]
+  },
+  "capture": {"src_exclude_v4": ["172.31.4.20"], "health_mode": "local"},
+  "dns": {"profile": "standard"},
+  "extra_nft": [{"name": "tailscale-mss"}, {"name": "modem-ttl", "device": "modem", "ttl": 65}],
+  "firewall_rules": [
+    {"name": "ssh-from-private", "src": "wan", "src_ip": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"], "proto": "tcp", "dest_port": "22", "target": "ACCEPT"}
+  ]
+}

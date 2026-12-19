@@ -75,6 +75,7 @@ bad_paths() {
 		ok[n++] = "^etc/nftables\\.d/" seg "\\.nft$"
 		ok[n++] = "^etc/tailscale/" seg "$"
 		ok[n++] = "^etc/crontabs/root$"
+		ok[n++] = "^etc/mwan3\\.user$"
 		ok[n++] = "^etc/wrt-vpn/(enabled-services|bundle-info|root-password-hash|bundle-files)$"
 	}
 	{
@@ -199,7 +200,7 @@ put_marker() {
 }
 
 # the image's own service set: startup links are part of the backed-up state
-OURS="xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns"
+OURS="xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns mwan3 qmi-bearer-reset qmi-lte-watchdog"
 
 backup_of() { sed -n 's/^backup=//p' "$1" 2>/dev/null | head -n 1; }
 valid_backup_path() {

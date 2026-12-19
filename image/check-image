@@ -127,7 +127,7 @@ for l in "$root"/etc/rc.d/[SK][0-9]*; do
 	b=${l##*/}; name=$(printf '%s' "${b#?}" | sed 's/^[0-9]*//')
 	if [ "$name" = wrt-vpn-services ]; then [ "${b:0:1}" = S ] && sawowner=1; continue; fi
 	if [ "$name" = wrt-vpn-early ]; then [ "${b:0:1}" = S ] && sawearly=1; continue; fi
-	for ours in xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns mwan3 https-dns-proxy $init_dests; do
+	for ours in xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns qmi-bearer-reset qmi-lte-watchdog mwan3 https-dns-proxy $init_dests; do
 		[ "$name" = "$ours" ] && badlinks="$badlinks $b"
 	done
 done
