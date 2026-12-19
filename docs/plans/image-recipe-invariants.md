@@ -4,7 +4,11 @@
   tokens, passwords; the single allowed exception is the fixed setup Wi-Fi SSID/key.
 - IM2 No infrastructure identifiers (server addresses, hostnames, domains of our
   servers, router owner names, ISP names) in the repository or the image.
-- IM3 Every downloaded input is pinned by sha256; a mismatch fails the build.
+- IM3 Every downloaded input that does not pass a signature chain (ImageBuilder
+  archive, official Xray and Tailscale binaries, the Go build container) is pinned by
+  sha256 or digest; a mismatch fails the build. OpenWrt feed packages are trusted via
+  apk signatures with the keys in the pinned ImageBuilder and constrained by the
+  expected manifest (IM8).
 - IM4 Binaries for MT7621 are softfloat; a hard-float binary must never ship.
 - IM5 The image is generic: identical for every router; router-specific data only via the bundle.
 - IM6 First boot without a bundle starts no VPN, relay or Tailscale service, and makes

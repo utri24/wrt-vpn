@@ -94,7 +94,14 @@ running fleet; the table is the contract `check-image` tests.
 | ImageBuilder `openwrt-imagebuilder-25.12.6-ramips-mt7621.Linux-x86_64.tar.zst` | sha256 `4c8b3874b686077372839bc246d5f40e822a0082747dfbb181940e158089c2d5` (from the release `sha256sums`) |
 | Xray zip | zip sha256 from the GitHub release digest, plus the extracted `xray_softfloat` sha256 above |
 | Tailscale tgz | sha256 from `pkgs.tailscale.com` (`.sha256` next to the tarball), pinned in the file |
-| Go toolchain | exact patch version in `pins.env` (`GO_VERSION`), installed by `actions/setup-go`, checked with `go version` before building. The toolchain does not enter the image; the controller binary's sha256 is recorded in the release. |
+| Go toolchain | the official `golang:<exact version>` container image pinned by digest (`GO_IMAGE=golang:1.24.N@sha256:…` in `pins.env`); `build-image` runs `make build` inside it. The toolchain does not enter the image; the controller binary's sha256 is recorded in the release. |
+
+Trust model (one rule): an input that reaches the image or builds something in it
+without passing a signature chain is pinned by sha256 or digest (ImageBuilder
+archive, Xray, Tailscale, the Go container). OpenWrt feed indexes and packages are
+NOT pinned file by file: they are trusted through apk's signature check against the
+keys inside the pinned ImageBuilder archive, and constrained by the expected
+manifest below.
 
 Any mismatch aborts the build. Packages from the OpenWrt feeds are verified by apk's
 own signature check inside ImageBuilder, and the resolved set is compared with
@@ -103,8 +110,9 @@ added, missing or changed package fails the build, so a respun feed cannot chang
 release silently. Updating the expected manifest is a reviewed PR. Bumping Tailscale
 or Xray is a one-line PR to `pins.env`.
 
-The controller is built with an explicit version, `make build VERSION=<image version>`
-(the tag, or `g<short sha>` for untagged builds), never `git describe --dirty`.
+The controller is built by `build-image` only (one owner, locally and in CI), with an
+explicit version, `make build VERSION=<image version>` (the tag, or `g<short sha>` for
+untagged builds), never `git describe --dirty`.
 
 ## Package set (`packages/base.txt`)
 
@@ -128,34 +136,40 @@ reason; `check-image` fails if a lab2 package is in neither file.
 ## First-boot defaults (`uci-defaults/90-wrt-vpn-defaults`)
 
 OpenWrt runs `uci-defaults` scripts on the first boot of every new image, also after
-a sysupgrade that restored configuration. The script therefore has two parts:
+a sysupgrade that restored configuration. The script has three parts, each with a
+guard that checks exactly what it changes:
 
-Always (idempotent, also on an upgraded router — these are image invariants):
+A. Always (idempotent image invariants, also on an upgraded router):
 - dropbear: `PasswordAuth off`, `RootPasswordAuth off` on all interfaces.
 - firewall: rule `Allow-SSH-WAN` (`src wan`, `proto tcp`, `dest_port 22`, `ACCEPT`),
   added only if no rule with that name exists.
+- system timezone `MSK-3` / `Europe/Moscow` (fleet-wide rule).
 
-Setup defaults, only on an unconfigured router: when `/etc/wrt-vpn/bundle.applied`
-is absent (the bundle writes it; it is in the keep list) AND the wireless config is
-still OpenWrt's generated default (every `wifi-iface` has `ssid OpenWrt`). A restored
-configuration — from a bundle or from any earlier setup — is never overwritten.
-- system: timezone `MSK-3` / `Europe/Moscow`, hostname `wrt-setup`.
-- Wi-Fi: both radios enabled (`disabled=0`), one AP each on `lan`, SSID and key from
-  `image/setup-wifi.env` (committed: the key is public by construction, as the
-  image is public; it is a setup network that the bundle replaces). `encryption psk2`,
-  country `RU`. The values need no repository secret, so fork and pull-request builds
-  produce the same image.
-- LAN stays at the OpenWrt default `192.168.1.1/24` (the bundle may change it).
-- zram: enabled.
-- Our services (`xray`, `xray-ts`, `wrt-priority2`, `wrt-capture`, `wrt-ts-exit`,
-  `reverse_ssh`, `utri-socks`, `wrt-dns-vpn-endpoint`, `tailscale`, mwan3): installed,
-  NOT enabled. The bundle enables them.
-- writes `/etc/wrt-vpn/release` (image version, git commit, OpenWrt, Xray, Tailscale,
-  controller version and sha256) — also baked at build time into `/etc/wrt-vpn/build-info`.
+B. Setup Wi-Fi — the only setup default. Guard: the wireless config is OpenWrt's
+generated default (every `wifi-iface` has `ssid OpenWrt` and the radios are
+`disabled 1`, as `wifi config` generates on a fresh flash). If any of that differs,
+the wireless config was restored or edited and is left alone. Action: both radios
+enabled, one AP each on `lan`, SSID and key from `image/setup-wifi.env`
+(committed: the key is public by construction, as the image is public; the bundle
+replaces it), `encryption psk2`, country `RU`. No repository secret is needed, so fork
+and pull-request builds produce the same image. Nothing else (hostname, LAN address,
+other UCI) is touched: OpenWrt's defaults stay until the bundle sets them.
+
+C. Service enablement — single owner. The image enables none of our services. The
+bundle writes the list of services it enabled to `/etc/wrt-vpn/enabled-services`
+(kept by sysupgrade). Guard: the file exists. Action: `/etc/init.d/<svc> enable` for
+each listed service. This restores startup links after a configuration-preserving
+upgrade (links themselves are not kept). Without the file, nothing is enabled, so
+first boot of the bare image starts no VPN, relay or Tailscale service (IM6).
+
+zram is a package service and enabled by its package. mwan3 is installed but its
+startup link is suppressed at build time (`make image DISABLED_SERVICES="mwan3"`).
+The build also writes `/etc/wrt-vpn/build-info` (image version, git commit, OpenWrt,
+Xray, Tailscale, controller version and sha256).
 
 ## Keep list (`/etc/sysupgrade.conf`)
 
-`/etc/wrt-vpn/` (bundle-written config and state, incl. `bundle.applied`), `/etc/xray/`, `/etc/xray-ts/`,
+`/etc/wrt-vpn/` (bundle-written config and state, incl. `enabled-services`), `/etc/xray/`, `/etc/xray-ts/`,
 `/etc/wrt-priority.json`, `/etc/wrt-priority/`, `/etc/wrt-capture.conf`,
 `/etc/wrt-endpoint/`, `/etc/utri-socks.conf`, `/etc/wrt-ts-exit.conf`,
 `/etc/ssh/` (router keys for relay and SOCKS),
@@ -166,8 +180,8 @@ configuration — from a bundle or from any earlier setup — is never overwritt
 
 - Triggers: `workflow_dispatch`, tags `img-*`, and pull requests touching `image/**`
   or the templates it copies (build + checks, no release).
-- Runner `ubuntu-24.04` (x86_64). Steps: checkout, setup-go, `make build`,
-  `image/build-image`, `image/check-image`, upload artifacts.
+- Runner `ubuntu-24.04` (x86_64). Steps: checkout, `image/build-image` (builds the
+  controller in the pinned Go container, then the image), `image/check-image`, upload artifacts.
 - On an `img-*` tag: `gh release create` in this repository with
   `*-squashfs-sysupgrade.bin`, `*-kernel1.bin`, `*-rootfs0.bin` (first install from
   stock), `sha256sums`, `manifest.txt` (installed packages with versions),
@@ -183,16 +197,18 @@ configuration — from a bundle or from any earlier setup — is never overwritt
    mode, binaries with the expected sha256; the installed set equals
    `expected-manifest.txt`; every `base.txt` package installed; every
    `baseline-lab2.txt` package in `base.txt` or `removed.txt`.
-3. No startup links for our services: `/etc/rc.d/` holds no `S*`/`K*` link to `xray`,
-   `xray-ts`, `tailscale`, `wrt-priority2`, `wrt-capture`, `wrt-ts-exit`, `reverse_ssh`,
-   `utri-socks`, `wrt-dns-vpn-endpoint`, `wrt-dns`, `mwan3`. (OpenWrt creates links at
-   first boot for packages via `default_postinst`; our files are not packages, and mwan3
-   is disabled by the uci-defaults script — the lab boot checks this too.)
+3. No startup links for our services in the built rootfs: `/etc/rc.d/` holds no
+   `S*`/`K*` link to `xray`, `xray-ts`, `tailscale`, `wrt-priority2`, `wrt-capture`,
+   `wrt-ts-exit`, `reverse_ssh`, `utri-socks`, `wrt-dns-vpn-endpoint`, `wrt-dns`, `mwan3`
+   (ImageBuilder creates links for package services at build time; ours are overlay
+   files, and mwan3 is in `DISABLED_SERVICES`).
 4. Secrets scan of the unpacked rootfs: no private keys, no UUIDs, no Tailscale auth keys; the
    only password-like value allowed is the setup Wi-Fi key. Infrastructure denylist:
    the denylist patterns come from the repository secret `PUBLIC_DENYLIST`; tag
    (release) builds fail if it is missing; pull-request builds from forks, which get
-   no secrets, run the generic checks only and say so in the log.
+   no secrets, run the generic checks only and say so in the log. In CI the scanner
+   reports only the file path and the index of the matching pattern, never the
+   matched text or the pattern, so a failed public log cannot leak the identifier.
 5. Start all four binaries (`xray version`, `tailscale version`,
    `tailscaled --version`, `wrt-priority2 version`) under `qemu-mipsel-static -cpu 24Kc`,
    a MIPS32 CPU without an FPU, so a hard-float binary fails. The run on lab2/lab3
@@ -201,23 +217,36 @@ configuration — from a bundle or from any earlier setup — is never overwritt
 Acceptance on lab3 (free lab router, Huawei E3372 attached, remote: no on-site help),
 after the release:
 
-Remote reflash rule: a router flashed with `sysupgrade -n` alone would come up with
-no key and no relay session, i.e. unreachable. Remote flashes therefore always pass a
-restore archive: `sysupgrade -n -f <archive.tar.gz> <image>`. For this test the
-archive holds only lab3's management pieces: `/etc/dropbear/authorized_keys`
-(operator public key), the reverse-SSH config, key, known_hosts and its enable link.
-It holds no wireless config and no `bundle.applied`, so the setup defaults apply. (The
-bundle of #1 step 3 is delivered the same way for remote routers.)
+Two separate cases:
+
+Case 1, bare image (no restore data): covered offline by `check-image` (rootfs links,
+files, binaries) — a bare remote boot cannot be observed without losing management.
+
+Case 2, management-only restore on lab3. Remote reflash rule: a router flashed with
+`sysupgrade -n` alone comes up with no key and no relay session, i.e. unreachable.
+Remote flashes therefore always pass a restore archive:
+`sysupgrade -n -f <archive.tar.gz> <image>`. For this test the archive holds:
+`/etc/dropbear/authorized_keys` (operator public key), `/etc/config/network` and
+`/etc/config/firewall` of lab3 (its WAN uplink as today), the reverse-SSH UCI config,
+key and known_hosts, and `/etc/wrt-vpn/enabled-services` containing only
+`reverse_ssh`. No wireless config, so the setup Wi-Fi applies.
+
+Preflash check: the archive's reverse-SSH relay entry uses the WAN-default branch
+(public relay port), not the tailscale0 branch, and a test run of the same config on
+the running lab3 (`/etc/init.d/reverse_ssh` against a second listener, or a dry run)
+shows the relay accepts its key. The uplink and branch used for recovery are recorded.
 
 1. Download from the public release on the router, sha256 matches, `sysupgrade -T` passes.
-2. Flash with `sysupgrade -n -f`. Test positions:
+2. Flash with `sysupgrade -n -f`. Expected:
    - relay (reverse SSH) and WAN-side SSH: login with the operator key works; a
      password login is refused (`ssh -o PubkeyAuthentication=no` fails);
-   - LAN-side: LuCI through an SSH tunnel to the router's own LAN address
-     (`ssh -L 8080:192.168.1.1:80`), and `wifi status` / `iwinfo` show both radios up
-     with the setup SSID (no one on site to join the network);
+   - LuCI through an SSH tunnel to the router's own LAN address
+     (`ssh -L 8080:192.168.1.1:80`); `wifi status` / `iwinfo` show both radios up with
+     the setup SSID (nobody on site to join it);
    - `xray version`, `tailscale version`, `tailscaled --version`, `wrt-priority2 version`;
-     modem enumerates (cdc_ether); `ls /etc/rc.d` shows none of our services.
+     the modem enumerates (cdc_ether);
+   - `/etc/rc.d` has a `reverse_ssh` link (from `enabled-services`) and no link for
+     any other of our services; no xray/tailscaled process runs.
 3. Reboot once, repeat the checks. Record free overlay and RAM.
 
 lab3 has no production users; its parent prod-a is not touched.
@@ -231,9 +260,10 @@ lab3 has no production users; its parent prod-a is not touched.
   keep list above; to be validated when the bundle exists.
 - R4 (owner-accepted): the setup Wi-Fi key is public by construction. Exposure
   window: from first boot until the bundle is applied, also for a router left
-  uncommissioned for days; LuCI has no root password in that window. Mitigations:
-  remote routers get the bundle in the flash itself (`-f`), so their window is zero;
-  out-of-box routers are commissioned on site. Option for later: switch the setup
+  uncommissioned for days; LuCI has no root password in that window. A remote flash
+  with a management-only archive (as in the lab test) also has this window until the
+  bundle is applied; a remote flash that passes the full bundle in `-f` closes it.
+  Out-of-box routers are commissioned on site. Option for later: switch the setup
   Wi-Fi off after N hours without a bundle.
 - Q1: keep 192.168.1.1 as default LAN, or a less collision-prone default (ISP CPEs and
   HiLink modems use 192.168.1.x / 192.168.8.x)?
