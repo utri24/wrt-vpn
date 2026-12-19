@@ -175,12 +175,27 @@ done
 [ -z "$docbad" ] && ok "no documentation-range addresses in shipped files" || fail "documentation-range address in:$docbad"
 
 # Infrastructure denylist (repository secret). Report only path + pattern index.
+# Scope: files this project authors (overlay.list destinations and image/files),
+# plus the build metadata. Third-party content is excluded: the official Xray and
+# Tailscale binaries, the RU prefix list (real address ranges by design) and stock
+# OpenWrt packages (time zone tables, country lists). The generic secret checks above
+# still cover the whole rootfs.
+own_files=""
+for d in $overlay_files; do
+	case "$d" in /usr/bin/xray|/usr/sbin/tailscale|/usr/sbin/tailscaled|/etc/ru-prefixes.txt) continue ;; esac
+	own_files="$own_files $root$d"
+done
+for f in $(cd "$here/files" && find . -type f | sed 's|^\.||'); do
+	[ -f "$root$f" ] && own_files="$own_files $root$f"
+done
+own_files="$own_files $root/usr/lib/wrt-vpn/build-info"
 if [ -n "${PUBLIC_DENYLIST:-}" ]; then
 	i=0; hit=0
 	while IFS= read -r pat; do
 		case "$pat" in ''|'#'*) continue ;; esac
 		i=$((i + 1))
-		files=$(grep -rlaiE -e "$pat" -- "$root" "$out/manifest.txt" "$out/build-info.json" 2>/dev/null); rc=$?
+		# shellcheck disable=SC2086
+		files=$(grep -laiE -e "$pat" -- $own_files "$out/manifest.txt" "$out/build-info.json" 2>/dev/null); rc=$?
 		if [ "$rc" -ge 2 ] && [ -z "$files" ]; then fail "denylist pattern #$i is not a valid regex or could not be applied"; hit=1; continue; fi
 		for f in $files; do fail "denylist pattern #$i matches ${f#"$root"}"; hit=1; done
 	done <<< "$PUBLIC_DENYLIST"
