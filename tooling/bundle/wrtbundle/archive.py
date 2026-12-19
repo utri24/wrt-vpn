@@ -161,8 +161,11 @@ def check_members(members):
         expect = sorted(n for n in members if n != paths.FILES)
         if sorted(listed) != expect:
             problems.append("bundle-files: does not list exactly the other members")
-    for n, (data, _mode) in sorted(members.items()):
-        left = set(PLACEHOLDER.findall(data)) - LEFTOVER_OK.get(n, set())
-        if left:
-            problems.append("%s: unresolved placeholder %s" % (n, b",".join(sorted(left)).decode()))
+    # Only mode 644 members are scanned: mode 600 members carry secrets (a Wi-Fi key may
+    # legitimately contain @X@) and were checked at build time. Names only, never text.
+    for n, (data, mode) in sorted(members.items()):
+        if mode != 0o644:
+            continue
+        if set(PLACEHOLDER.findall(data)) - LEFTOVER_OK.get(n, set()):
+            problems.append("%s: unresolved placeholder" % n)
     return problems, info

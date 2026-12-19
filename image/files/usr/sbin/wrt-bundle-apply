@@ -26,7 +26,7 @@ BACKUPS=$W/backup
 APPLY_JOURNAL=$W/apply.journal
 RESTORE_JOURNAL=$W/restore.journal
 PENDING=$W/confirm.pending
-LOCKDIR=/var/lock/wrt-bundle.lock
+LOCKFILE=/var/lock/wrt-bundle.lock
 TIMER_PID=/var/run/wrt-bundle-confirm.pid
 STATUS=/tmp/wrt-bundle-apply.status
 LOGFILE=/tmp/wrt-bundle-apply.log
@@ -82,21 +82,28 @@ bad_paths() {
 
 # ----------------------------------------------------------------------- lock
 
-lock() {
+# One exclusive flock on fd 9 (busybox flock): the kernel releases it when the owner
+# dies, so there is no stale-lock state and two owners can never pass. Do not start
+# long-lived children while holding it (they would inherit the fd).
+lock_quiet() {
 	mkdir -p /var/lock
-	if ! mkdir "$LOCKDIR" 2>/dev/null; then
-		other=$(cat "$LOCKDIR/pid" 2>/dev/null)
-		if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
-			log "another wrt-bundle operation is running (pid $other)"
-			return 1
-		fi
-		rm -rf "$LOCKDIR"
-		mkdir "$LOCKDIR" 2>/dev/null || { log "cannot take $LOCKDIR"; return 1; }
-	fi
-	echo $$ > "$LOCKDIR/pid"
-	return 0
+	exec 9>"$LOCKFILE" || return 1
+	flock -n 9 || { exec 9>&-; return 1; }
 }
-unlock() { rm -rf "$LOCKDIR"; }
+lock() {
+	lock_quiet || { log "another wrt-bundle operation is running"; return 1; }
+}
+# The confirm timer must not abandon its rollback because another operation holds the
+# lock for a moment: retry (default every 10 s, 30 times).
+lock_retry() {
+	local n=0
+	while ! lock_quiet; do
+		n=$((n + 1))
+		[ "$n" -lt "${WRT_BUNDLE_LOCK_TRIES:-30}" ] || { log "could not take the lock"; return 1; }
+		sleep "${WRT_BUNDLE_LOCK_RETRY_SECS:-10}"
+	done
+}
+unlock() { flock -u 9 2>/dev/null; exec 9>&-; }
 
 # ------------------------------------------------------------ bundle validation
 
@@ -179,6 +186,17 @@ cleanup_val() { [ -z "$VAL" ] || rm -rf "$VAL"; VAL=; }
 
 # ------------------------------------------------------------ backup / restore
 
+# put_marker <file> <backup> [serial]: write a transaction marker atomically; every
+# caller checks the result. WRT_BUNDLE_FAIL_AT=<marker name> injects a failure (tests).
+put_marker() {
+	[ "${WRT_BUNDLE_FAIL_AT:-}" != "${1##*/}" ] || return 1
+	if [ -n "${3:-}" ]; then printf 'backup=%s\nserial=%s\n' "$2" "$3"; else printf 'backup=%s\n' "$2"; fi > "$1.tmp" &&
+		mv "$1.tmp" "$1" && sync
+}
+
+# the image's own service set: startup links are part of the backed-up state
+OURS="xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns"
+
 backup_of() { sed -n 's/^backup=//p' "$1" 2>/dev/null | head -n 1; }
 valid_backup_path() {
 	case "$1" in
@@ -208,20 +226,21 @@ make_backup() {
 	# only allowed paths (a damaged bundle-files cannot widen the backup or the restore)
 	bad_paths < "$lst.all" > "$lst.rej"
 	{ minus "$lst.all" "$lst.rej"; echo etc/shadow; } | LC_ALL=C sort -u > "$lst.set"
-	: > "$lst.have"; : > "$tmp.absent"
+	: > "$lst.have"; : > "$tmp.absent"; : > "$tmp.links"
+	for p in $OURS; do [ -x "/etc/init.d/$p" ] && "/etc/init.d/$p" enabled && echo "$p" >> "$tmp.links"; done
 	while read -r p; do
 		if [ -f "/$p" ]; then echo "$p" >> "$lst.have"; else echo "$p" >> "$tmp.absent"; fi
 	done < "$lst.set"
-	if ! tar -czf "$tmp" -C / -T "$lst.have" 2>/dev/null; then rm -f "$tmp" "$tmp.absent" "$lst" "$lst".*; return 1; fi
-	chmod 600 "$tmp" "$tmp.absent"
+	if ! tar -czf "$tmp" -C / -T "$lst.have" 2>/dev/null; then rm -f "$tmp" "$tmp.absent" "$tmp.links" "$lst" "$lst".*; return 1; fi
+	chmod 600 "$tmp" "$tmp.absent" "$tmp.links"
 	sync
-	mv "$tmp.absent" "$BACKUPS/$name.absent" && mv "$tmp" "$tgz" || { rm -f "$tmp" "$tmp.absent" "$lst" "$lst".*; return 1; }
+	mv "$tmp.links" "$BACKUPS/$name.links" && mv "$tmp.absent" "$BACKUPS/$name.absent" && mv "$tmp" "$tgz" || { rm -f "$tmp" "$tmp.absent" "$tmp.links" "$lst" "$lst".*; return 1; }
 	sync
 	rm -f "$lst" "$lst".*
 	# keep the newest $KEEP, never the one a pending confirmation names
 	keep_b=$(backup_of "$PENDING")
 	ls -1t "$BACKUPS"/*.tgz 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r old; do
-		[ "$old" = "$tgz" ] || [ "$old" = "$keep_b" ] || rm -f "$old" "${old%.tgz}.absent"
+		[ "$old" = "$tgz" ] || [ "$old" = "$keep_b" ] || rm -f "$old" "${old%.tgz}.absent" "${old%.tgz}.links"
 	done
 	printf '%s\n' "$tgz"
 }
@@ -230,8 +249,7 @@ make_backup() {
 restore_backup() {
 	local b="$1" p
 	valid_backup_path "$b" && [ -f "$b" ] || { log "restore: backup missing or invalid"; return 1; }
-	printf 'backup=%s\n' "$b" > "$RESTORE_JOURNAL.tmp" && mv "$RESTORE_JOURNAL.tmp" "$RESTORE_JOURNAL"
-	sync
+	put_marker "$RESTORE_JOURNAL" "$b" || { log "restore: cannot write restore.journal; nothing changed"; return 1; }
 	tar -xzf "$b" -C / 2>/dev/null || { log "restore: extracting $b failed"; return 1; }
 	if [ -f "${b%.tgz}.absent" ]; then
 		bad_paths < "${b%.tgz}.absent" > /tmp/wrt-bundle-absent.bad
@@ -242,10 +260,19 @@ restore_backup() {
 		done < "${b%.tgz}.absent"
 		rm -f /tmp/wrt-bundle-absent.bad
 	fi
+	# service links follow the restored state (a first apply may have enabled services)
+	if [ -f "${b%.tgz}.links" ]; then
+		for p in $OURS; do
+			[ -x "/etc/init.d/$p" ] || continue
+			if grep -qx "$p" "${b%.tgz}.links"; then "/etc/init.d/$p" enabled || "/etc/init.d/$p" enable
+			else ! "/etc/init.d/$p" enabled || "/etc/init.d/$p" disable; fi
+		done
+	fi
 	rm -f "$PENDING"
 	sync
 	rm -f "$RESTORE_JOURNAL"
 	sync
+	[ ! -e "$RESTORE_JOURNAL" ] || { log "restore: restore.journal could not be removed; boot recovery repeats the restore"; return 1; }
 	log "restored $b"
 	return 0
 }
@@ -291,7 +318,7 @@ run_timer() {
 	wait "$sp"
 	trap - TERM
 	rm -f "$TIMER_PID"
-	lock || exit 1
+	lock_retry || exit 1
 	if [ -f "$PENDING" ]; then
 		log "no confirmation within ${secs}s: restoring the previous bundle"
 		b=$(backup_of "$PENDING")
@@ -309,7 +336,7 @@ start_timer() {
 
 do_boot() {
 	mkdir -p "$W"
-	lock || return 1
+	lock_retry || return 1
 	recover
 	rc=$?
 	unlock
@@ -347,8 +374,7 @@ transaction() { # <bundle>; runs under the lock, validated state in $VAL
 	if [ -f "$APPLY_JOURNAL" ] || [ -f "$RESTORE_JOURNAL" ]; then log "refused: an unfinished transaction exists (reboot to recover)"; return 1; fi
 	b=$(make_backup "$B_SERIAL" "$VAL/members") || { log "backup failed"; return 1; }
 	log "backup: $b"
-	printf 'backup=%s\n' "$b" > "$APPLY_JOURNAL.tmp" && mv "$APPLY_JOURNAL.tmp" "$APPLY_JOURNAL"
-	sync
+	put_marker "$APPLY_JOURNAL" "$b" || { log "cannot write apply.journal; nothing was changed"; return 1; }
 	# files of the previous bundle that the new one does not contain (identity files stay)
 	if [ -f "$W/bundle-files" ]; then
 		bad_paths < "$W/bundle-files" > "$VAL/old.bad"
@@ -367,23 +393,28 @@ transaction() { # <bundle>; runs under the lock, validated state in $VAL
 	fi
 	tar -xzf "$f" -C / || { log "extraction failed; the previous state is restored at the next boot or by --rollback"; return 1; }
 	sync
-	printf 'backup=%s\nserial=%s\n' "$b" "$B_SERIAL" > "$PENDING.tmp" && mv "$PENDING.tmp" "$PENDING"
-	sync
+	put_marker "$PENDING" "$b" "$B_SERIAL" || { log "cannot write confirm.pending; apply.journal is kept: the previous state is restored at the next boot"; return 1; }
 	rm -f "$APPLY_JOURNAL"
 	sync
 	log "bundle $B_SERIAL for $B_ROUTER staged"
 	return 0
 }
 
+# the staging copy made by the parent (see the apply action) is removed by whoever ends
+drop_staged() {
+	case "$1" in /tmp/wrt-bundle.??????/bundle.tgz) rm -rf "${1%/bundle.tgz}" ;; esac
+}
+
 internal_apply() { # <bundle>
 	local rc
 	echo running > "$STATUS"
-	lock || { echo "failed: lock" > "$STATUS"; exit 1; }
+	lock || { drop_staged "$1"; echo "failed: lock" > "$STATUS"; exit 1; }
 	validate_bundle "$1" && check_target
 	rc=$?
 	if [ $rc -eq 0 ]; then transaction "$1"; rc=$?; fi
 	cleanup_val
 	unlock
+	drop_staged "$1"
 	if [ $rc -ne 0 ]; then echo "failed" > "$STATUS"; exit 1; fi
 	echo ok > "$STATUS"
 	do_reboot
@@ -453,14 +484,24 @@ trap 'cleanup_val' EXIT
 case "$ACTION" in
 apply)
 	[ -n "$BUNDLE" ] || usage
-	if ! validate_bundle "$BUNDLE" || ! check_target; then
+	# private copy first: validation and extraction use this copy only, so the uploaded
+	# file cannot change between the check and the extract
+	SDIR=$(mktemp -d /tmp/wrt-bundle.XXXXXX) || die "cannot create a staging directory"
+	chmod 700 "$SDIR"
+	if ! cp "$BUNDLE" "$SDIR/bundle.tgz" 2>/dev/null; then rm -rf "$SDIR"; die "cannot read $BUNDLE"; fi
+	chmod 600 "$SDIR/bundle.tgz"
+	if ! validate_bundle "$SDIR/bundle.tgz" || ! check_target; then
 		cleanup_val
+		rm -rf "$SDIR"
 		exit 1
 	fi
 	log "bundle valid: router $B_ROUTER, serial $B_SERIAL, identity $B_IDENTITY"
 	cleanup_val
-	if [ "$FORCE" = 1 ]; then detach --internal-apply --force-router "$BUNDLE"; else detach --internal-apply "$BUNDLE"; fi
-	exit $?
+	# the detached child owns (and removes) the staging directory from here on
+	if [ "$FORCE" = 1 ]; then detach --internal-apply --force-router "$SDIR/bundle.tgz"; else detach --internal-apply "$SDIR/bundle.tgz"; fi
+	rc=$?
+	if [ "${WRT_BUNDLE_FOREGROUND:-0}" = 1 ] || [ $rc -ne 0 ]; then rm -rf "$SDIR"; fi
+	exit $rc
 	;;
 internal-apply) [ -n "$BUNDLE" ] || usage; internal_apply "$BUNDLE" ;;
 rollback) detach --internal-rollback; exit $? ;;

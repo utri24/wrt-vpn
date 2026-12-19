@@ -71,6 +71,10 @@ def derive_services(spec):
             want.add("wrt-ts-exit")
     if "dns" in spec:
         want.add("wrt-dns")
+    # SOCKS owner: with wrt-priority2 the controller starts ssh -D on demand and
+    # utri-socks stays disabled; without it relay.socks implies the utri-socks service.
+    if "socks" in spec["relay"] and "wrt-priority2" not in want:
+        want.add("utri-socks")
     return want
 
 
@@ -92,6 +96,12 @@ def services(spec):
         sect = NEEDS_SECTION.get(svc)
         if sect and not has_section(spec, sect):
             raise BundleError("spec.services: %s needs the spec section %s" % (svc, sect))
+    if "dns" in spec and "wrt-dns" not in want:
+        raise BundleError("spec.services: the dns section renders dnsmasq for wrt-dns, so wrt-dns is required")
+    if "utri-socks" in want and "wrt-priority2" in want:
+        raise BundleError("spec.services: utri-socks conflicts with wrt-priority2 (the controller owns the SOCKS session)")
+    if "socks" in spec["relay"] and not ({"utri-socks", "wrt-priority2"} & want):
+        raise BundleError("spec.services: relay.socks needs wrt-priority2 (controller) or utri-socks as its owner")
     return [s for s in ORDER if s in want]
 
 

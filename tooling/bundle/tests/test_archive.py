@@ -116,7 +116,9 @@ class Archive(support.Workdir):
         self.check_fails(lambda m: m.pop("etc/wrt-vpn/enabled-services"), "required member missing")
 
     def test_check_flags_leftover_placeholders_but_not_the_endpoint_one(self):
-        self.check_fails(lambda m: m.__setitem__("etc/wrt-capture.conf", (b"X=@LEFT_OVER@\n", 0o644)), "unresolved placeholder @LEFT_OVER@")
+        self.check_fails(lambda m: m.__setitem__("etc/wrt-capture.conf", (b"X=@LEFT_OVER@\n", 0o644)), "etc/wrt-capture.conf: unresolved placeholder")
+        _, err = self.check_fails(lambda m: m.__setitem__("etc/wrt-capture.conf", (b"X=@LEFT_OVER@\n", 0o644)), "unresolved placeholder")
+        self.assertNotIn("LEFT_OVER", err)
         data, _ = self.make()
         self.assertEqual(self.cli("check", self.path(data))[0], 0)
 
@@ -124,6 +126,14 @@ class Archive(support.Workdir):
         info = archive.parse_info(m[paths.INFO][0])
         info["content_sha256"] = archive.content_sha256(m)
         m[paths.INFO] = ("".join("%s=%s\n" % kv for kv in info.items()).encode(), 0o644)
+
+    def test_check_skips_secret_members_and_never_prints_their_text(self):
+        # a Wi-Fi key such as @FOO@ is legal; mode 600 members are not scanned
+        def key(m):
+            m["etc/config/wireless"] = (b"option key '@FOO_SECRET@'\n", 0o600)
+        rc, out, err = self.cli("check", self.tampered(key))
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("FOO_SECRET", out + err)
 
     def test_check_rejects_gzip_name_and_timestamp(self):
         data, _ = self.make()

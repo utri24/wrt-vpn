@@ -361,11 +361,79 @@ apply "$FX/a2.tgz"; rm -f /tmp/reboots
 WRT_BUNDLE_CONFIRM_SECS=3 sh "$APPLY" --boot >/dev/null 2>&1
 sh "$APPLY" --confirm >/dev/null 2>&1; snapB=$(tree_hash); sleep 5
 [ "$(tree_hash)" = "$snapB" ] && [ ! -s /tmp/reboots ] && ok "--confirm stops the timer: the new bundle stays" || fail "confirm did not stop the timer"
-# lock
-mkdir -p /var/lock/wrt-bundle.lock; echo $$ > /var/lock/wrt-bundle.lock/pid
-apply "$FX/a1.tgz" >/dev/null 2>&1; rc=$?
-[ $rc -ne 0 ] && grep -q "another wrt-bundle operation" /tmp/apply.out && ok "a held lock refuses a second operation" || fail "lock not honoured"
-rm -rf /var/lock/wrt-bundle.lock
+# lock: an exclusive flock; a held lock refuses a second operation, the confirm timer retries
+reset_bundle_state
+( flock -n 9 && sleep 4 ) 9>/var/lock/wrt-bundle.lock &
+sleep 1
+apply --force-router "$FX/a1.tgz" >/dev/null 2>&1; rc=$?
+[ $rc -ne 0 ] && grep -q "another wrt-bundle operation" /tmp/apply.out && [ ! -e /etc/wrt-vpn/confirm.pending ] && ok "a held lock refuses a second operation" || fail "lock not honoured"
+wait
+apply --force-router "$FX/a1.tgz"; sh "$APPLY" --confirm >/dev/null 2>&1
+snapA=$(tree_hash)
+apply "$FX/a2.tgz"; rm -f /tmp/reboots
+( flock -n 9 && sleep 4 ) 9>/var/lock/wrt-bundle.lock &
+sleep 1
+WRT_BUNDLE_CONFIRM_SECS=1 WRT_BUNDLE_LOCK_RETRY_SECS=1 sh "$APPLY" --boot >/dev/null 2>&1
+sleep 9
+[ "$(tree_hash)" = "$snapA" ] && [ -s /tmp/reboots ] && ok "confirm timer retries the lock and still restores the previous bundle" || fail "timer gave up on a busy lock"
+wait
+
+# staging copy: validation and extraction never read the uploaded path again
+reset_bundle_state
+cat > /tmp/fakebin/tar <<X
+#!/bin/sh
+echo "\$*" >> /tmp/tar.log
+exec $real_tar "\$@"
+X
+chmod 755 /tmp/fakebin/tar; rm -f /tmp/tar.log
+cp "$FX/a1.tgz" /tmp/upload.tgz
+PATH=/tmp/fakebin:$PATH apply --force-router /tmp/upload.tgz
+rm -f /tmp/fakebin/tar
+grep -q 'upload.tgz' /tmp/tar.log && fail "the uploaded path was read by tar" || ok "apply reads only its private copy"
+ls -d /tmp/wrt-bundle.?????? >/dev/null 2>&1 && fail "staging directory left behind" || ok "staging directory is removed"
+
+# marker write failures
+reset_bundle_state; before=$(tree_hash)
+export WRT_BUNDLE_FAIL_AT=apply.journal; apply --force-router "$FX/a1.tgz"; rc=$?; unset WRT_BUNDLE_FAIL_AT
+[ $rc -ne 0 ] && [ "$(tree_hash)" = "$before" ] && [ ! -s /tmp/reboots ] && ok "apply.journal write failure aborts before anything is changed" || fail "apply continued after an apply.journal failure"
+rm -f /tmp/reboots
+export WRT_BUNDLE_FAIL_AT=confirm.pending; apply --force-router "$FX/a1.tgz"; rc=$?; unset WRT_BUNDLE_FAIL_AT
+[ $rc -ne 0 ] && [ -f /etc/wrt-vpn/apply.journal ] && [ ! -s /tmp/reboots ] && ok "confirm.pending write failure keeps apply.journal and does not reboot" || fail "confirm.pending failure handled wrongly"
+sh "$APPLY" --boot >/dev/null 2>&1
+[ ! -e /etc/wrt-vpn/apply.journal ] && [ "$(tree_hash)" = "$before" ] && ok "boot recovery then restores the previous state" || fail "recovery after confirm.pending failure incomplete"
+reset_bundle_state; apply --force-router "$FX/a1.tgz"; sh "$APPLY" --confirm >/dev/null 2>&1; apply "$FX/a2.tgz"
+snapB=$(tree_hash)
+export WRT_BUNDLE_FAIL_AT=restore.journal; sh "$APPLY" --rollback >/dev/null 2>&1; rc=$?; unset WRT_BUNDLE_FAIL_AT
+[ $rc -ne 0 ] && [ "$(tree_hash)" = "$snapB" ] && ok "restore.journal write failure: the restore does not start half-way" || fail "restore proceeded without its journal"
+
+# rollback of a first apply restores the service links too
+reset_bundle_state; mkfake reverse_ssh 99; rm -f /etc/rc.d/*reverse_ssh
+apply --force-router "$FX/a1.tgz"
+WRT_BUNDLE_CONFIRM_SECS=600 /etc/init.d/wrt-vpn-early start >/dev/null 2>&1
+/etc/init.d/reverse_ssh enabled || fail "test setup: link not created by wrt-vpn-early"
+sh "$APPLY" --rollback >/dev/null 2>&1
+! /etc/init.d/reverse_ssh enabled && ok "rollback of the first apply disables the links the bundle had enabled" || fail "link survived the rollback"
+rm -f /etc/init.d/reverse_ssh /etc/rc.d/*reverse_ssh /tmp/run.*
+
+# native restore (sysupgrade -f / LuCI restore = plain extract), then the common boot
+reset_bundle_state
+rm -f /tmp/order /tmp/run.*
+for spec in xray:90 xray-ts:79 tailscale:80 wrt-priority2:99 wrt-capture:95 wrt-ts-exit:79 reverse_ssh:99 utri-socks:98 wrt-dns-vpn-endpoint:99 wrt-dns:18; do mkfake "${spec%%:*}" "${spec##*:}"; rm -f "/etc/rc.d/"*"${spec%%:*}"; done
+printf '#!/bin/sh /etc/rc.common\nSTART=19\nEXTRA_COMMANDS=running\nstart() { echo dnsmasq-start >> /tmp/order; }\nrestart() { echo dnsmasq-restart >> /tmp/order; }\nrunning() { return 0; }\nstop() { :; }\n' > /etc/init.d/dnsmasq; chmod 755 /etc/init.d/dnsmasq
+tar -xzf "$FX/golden.tgz" -C /
+[ -f /etc/wrt-vpn/bundle-info ] && [ ! -e /etc/wrt-vpn/confirm.pending ] && ok "native restore: plain extract leaves no apply state" || fail "native restore left apply state"
+/etc/init.d/wrt-vpn-early start >/dev/null 2>&1
+want=$(cat /etc/wrt-vpn/enabled-services); linkbad=""
+for svc in $want; do /etc/init.d/"$svc" enabled || linkbad="$linkbad $svc"; done
+[ -z "$linkbad" ] && ! /etc/init.d/utri-socks enabled && ok "native boot: wrt-vpn-early enables exactly the listed services (utri-socks stays off: the controller owns SOCKS)" || fail "links wrong:$linkbad"
+/etc/init.d/wrt-vpn-services start >/dev/null 2>&1
+missing=""; for svc in $want; do grep -qx "$svc" /tmp/order || missing="$missing $svc"; done
+[ -z "$missing" ] && ! grep -qx utri-socks /tmp/order && ok "native boot: every listed service started, utri-socks not" || fail "services not started:$missing"
+grep -q "option serversfile" /etc/config/dhcp && grep -qx wrt-dns /etc/wrt-vpn/enabled-services && [ "$(grep -n -x -e wrt-dns -e dnsmasq-restart /tmp/order | sed 's/^[0-9]*://' | tr '\n' ' ')" = "wrt-dns dnsmasq-restart " ] \
+	&& ok "native boot: dnsmasq reads the wrt-dns servers file and is restarted after wrt-dns" || fail "wrt-dns/dnsmasq coupling wrong: $(tr '\n' ' ' < /tmp/order)"
+[ ! -e /etc/utri-socks.conf ] && ok "native boot: no utri-socks.conf when the controller owns SOCKS" || fail "utri-socks.conf rendered"
+rm -f /etc/init.d/dnsmasq /etc/init.d/xray /etc/init.d/xray-ts /etc/init.d/tailscale /etc/init.d/wrt-priority2 /etc/init.d/wrt-capture /etc/init.d/wrt-ts-exit /etc/init.d/reverse_ssh /etc/init.d/utri-socks /etc/init.d/wrt-dns-vpn-endpoint /etc/init.d/wrt-dns /etc/rc.d/*
+
 # golden bundle from the real builder
 if [ -f "$FX/golden.tgz" ]; then
 	reset_bundle_state

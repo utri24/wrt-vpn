@@ -157,8 +157,8 @@ class Files(support.Workdir):
     def test_conf_and_nft_files(self):
         files = self.build().files
         self.assertEqual(files["etc/wrt-capture.conf"][0].decode().count('SRC_EXCLUDE_V4="192.168.77.152 192.168.77.181"'), 1)
-        self.assertIn("UTRI_ROUTER_ID=lab1\n", files["etc/utri-socks.conf"][0].decode())
-        self.assertIn("UTRI_PORT=8080\n", files["etc/utri-socks.conf"][0].decode())
+        self.assertNotIn("etc/utri-socks.conf", files)  # wrt-priority2 owns the SOCKS session
+        self.assertIn("etc/ssh/wrt-utri-socks/id_ed25519", files)
         self.assertIn("udp sport 41651", files["etc/nftables.d/10-tailscale-force-derp.nft"][0].decode())
         self.assertIn("ip saddr 192.168.77.181", files["etc/nftables.d/11-camera-wan-only.nft"][0].decode())
         self.assertIn("maxseg size set 1240", files["etc/nftables.d/12-tailscale-mss.nft"][0].decode())
@@ -193,6 +193,74 @@ class Files(support.Workdir):
         self.assertIn("list network 'modem'", files["etc/config/firewall"][0].decode())
 
 
+class SocksOwner(support.Workdir):
+    def test_controller_owns_socks_when_wrt_priority2_is_listed(self):
+        from wrtbundle.spec import services
+        svc = services(support.golden_spec())
+        self.assertNotIn("utri-socks", svc)
+        self.assertIn("wrt-priority2", svc)
+        files = self.build().files
+        self.assertNotIn("etc/utri-socks.conf", files)
+        self.assertNotIn("utri-socks", files["etc/wrt-vpn/enabled-services"][0].decode().split())
+        self.assertEqual(json.loads(files["etc/wrt-priority.json"][0])["utri"]["user"], "lab1-socks")
+
+    def test_utri_socks_service_owns_socks_without_the_controller(self):
+        from wrtbundle.spec import services
+        s = mutated(support.minimal_spec(), ("relay.socks", {"remote_user": "lab3-socks", "key_file": "socks-key",
+                                                              "known_hosts_file": "relay-known-hosts"}),
+                    ("relay.port", 8080))
+        self.assertEqual(services(s), ["reverse_ssh", "utri-socks"])
+        files = self.build(s).files
+        conf = files["etc/utri-socks.conf"][0].decode()
+        self.assertIn("UTRI_ROUTER_ID=lab3\n", conf)
+        self.assertIn("UTRI_PORT=8080\n", conf)
+        self.assertEqual(files["etc/wrt-vpn/enabled-services"][0], b"reverse_ssh\nutri-socks\n")
+
+    def test_explicit_lists_are_checked(self):
+        from wrtbundle.spec import services
+        g = support.golden_spec()
+        with self.assertRaises(BundleError) as cm:
+            services(mutated(g, ("services", ["reverse_ssh", "xray", "wrt-priority2", "utri-socks", "wrt-dns"])))
+        self.assertIn("conflicts with wrt-priority2", str(cm.exception))
+        with self.assertRaises(BundleError) as cm:
+            services(mutated(g, ("services", ["reverse_ssh", "xray", "wrt-dns", "xray-ts", "tailscale"])))
+        self.assertIn("relay.socks needs", str(cm.exception))
+
+
+class DnsDependency(support.Workdir):
+    def test_dns_section_requires_wrt_dns(self):
+        from wrtbundle.spec import services
+        s = mutated(support.golden_spec(), ("services", ["reverse_ssh", "xray", "xray-ts", "tailscale", "wrt-ts-exit", "wrt-priority2", "wrt-capture", "wrt-dns-vpn-endpoint"]))
+        with self.assertRaises(BundleError) as cm:
+            services(s)
+        self.assertIn("wrt-dns is required", str(cm.exception))
+        rc, out, err = self.cli_build(s)
+        self.assertEqual(rc, 1)
+        self.assertIn("wrt-dns is required", err)
+
+
+class PlaceholderSecrets(support.Workdir):
+    def test_secret_containing_placeholder_text_builds_and_is_never_printed(self):
+        import os
+        p = os.path.join(self.secrets, "wifi-key")
+        with open(p, "w") as f:
+            f.write("pw@FOO_BAR@pw!\n")
+        os.chmod(p, 0o600)
+        rc, out, err = self.cli_build(support.golden_spec())
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("FOO_BAR", out + err)
+        files = self.build().files
+        self.assertIn("@FOO_BAR@", files["etc/config/wireless"][0].decode())
+
+    def test_template_token_failure_names_the_template_only(self):
+        with self.assertRaises(BundleError) as cm:
+            render.subst("a @MISSING@ b", {}, "uci/x")
+        self.assertEqual(str(cm.exception), "unresolved placeholder in uci/x")
+
+    def test_substitution_is_single_pass(self):
+        self.assertEqual(render.subst("@A@ @B@", {"A": "@B@", "B": "x"}), "@B@ x")
+
+
 class Placeholders(unittest.TestCase):
     def test_find_and_subst(self):
         self.assertEqual(find_placeholders("a @FOO@ b @BAR_1@ c@d"), ["@BAR_1@", "@FOO@"])
@@ -213,7 +281,7 @@ class Placeholders(unittest.TestCase):
             from wrtbundle.spec import check_semantics
             with self.assertRaises(BundleError) as cm:
                 render.build_members(support.minimal_spec(), tmp + "/s")
-            self.assertIn("unresolved placeholder in etc/config/system: @UNKNOWN_THING@", str(cm.exception))
+            self.assertIn("unresolved placeholder in uci/system", str(cm.exception))
         finally:
             render.TEMPLATES = orig
 

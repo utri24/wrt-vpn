@@ -53,7 +53,7 @@ values are relative paths below `--secrets-dir`. Golden examples:
 | `capture` | `src_exclude_v4`, `health_mode` (`local` default, or `e2e`). |
 | `dns` | `profile` `standard` (the `wrt-dns` template) with `overrides` {`rescue_allowed`, `rescue`}; also writes the dnsmasq options. |
 | `extra_nft` | Named snippets: `tailscale-mss`, `camera-wan-only` (with `ip`). `force-derp` follows `tailscale.force_derp`. |
-| `services` | The `enabled-services` list (default derived from the sections present). Dependency table: `tailscale` needs `xray` and `xray-ts`; `xray-ts`, `wrt-capture`, `wrt-priority2`, `wrt-dns-vpn-endpoint` need `xray`; `wrt-ts-exit` needs `tailscale`; `reverse_ssh` is always required; a service also needs its spec section. |
+| `services` | The `enabled-services` list (default derived from the sections present). Dependency table: `tailscale` needs `xray` and `xray-ts`; `xray-ts`, `wrt-capture`, `wrt-priority2`, `wrt-dns-vpn-endpoint` need `xray`; `wrt-ts-exit` needs `tailscale`; `reverse_ssh` is always required; a service also needs its spec section; the `dns` section requires `wrt-dns` (dnsmasq reads its servers file). **SOCKS owner:** with `wrt-priority2` in the list the controller starts `ssh -D` on demand, `utri-socks` stays disabled and `/etc/utri-socks.conf` is not rendered (the key files and the controller's `utri` block are); without it `relay.socks` implies `utri-socks` (default list, `utri-socks.conf`). Listing both, or `relay.socks` with neither, is an error. |
 
 Generated whole (not patched): `network`, `dhcp`, `system`, `dropbear`, `firewall` (OpenWrt
 default plus the `tailscale` zone; not the image's `wrt_vpn_wan_ssh` rule), `reverse_ssh`,

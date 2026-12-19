@@ -37,10 +37,19 @@ def _json(*parts, base=TEMPLATES):
         return json.load(f)
 
 
-def subst(text, values):
-    for k, v in values.items():
-        text = text.replace("@%s@" % k, str(v))
-    return text
+def subst(text, values, where="template"):
+    """Single-pass substitution of the template's own @NAME@ tokens. Tokens are looked
+    up in the template text only: a value (a secret) containing @NAME@ is inserted as
+    is and never examined. Unresolved tokens fail the build (B8); the message names the
+    template, never text."""
+    tokens = set(PLACEHOLDER.findall(text))
+    if any(t[1:-1] not in values for t in tokens):
+        raise BundleError("unresolved placeholder in %s" % where)
+    return PLACEHOLDER.sub(lambda m: str(values[m.group(0)[1:-1]]), text)
+
+
+def tpl(parts, values):
+    return subst(_read(*parts), values, "/".join(parts))
 
 
 def tidy(text):
@@ -129,7 +138,7 @@ def render_network(spec, sec):
         routes += section("route", "lan_route%d" % i,
                           opt("interface", "lan") + opt("target", r["target"]) +
                           opt("netmask", r["netmask"]) + opt("gateway", r["gateway"]))
-    text = subst(_read("uci", "network"), {
+    text = tpl(("uci", "network"), {
         "LAN_PORTS": ports, "LAN_IPADDR": lan["ipaddr"], "LAN_NETMASK": lan["netmask"],
         "WAN_BLOCK": "\n" + blocks + wan_block + "\n", "MODEM_BLOCK": modem_block + ("\n" if modem_block else ""),
         "ROUTES_BLOCK": routes})
@@ -147,7 +156,7 @@ def render_dhcp(spec):
     hosts = "".join(section("host", "lease%d" % i,
                             opt("name", h["name"]) + opt("mac", h["mac"]) + opt("ip", h["ip"]))
                     for i, h in enumerate(lan.get("static_leases", [])))
-    return tidy(subst(_read("uci", "dhcp"), {
+    return tidy(tpl(("uci", "dhcp"), {
         "DNS_OPTIONS": dns, "DHCP_START": d.get("start", 100), "DHCP_LIMIT": d.get("limit", 100),
         "DHCP_LEASETIME": d.get("leasetime", "12h"), "HOSTS_BLOCK": hosts}))
 
@@ -173,7 +182,7 @@ def render_wireless(spec, sec):
         if w.get("disabled"):
             body += opt("disabled", "1")
         out += section("wifi-iface", "wifi_" + band, body)
-    return tidy(subst(_read("uci", "wireless"), {"WIFI_BLOCKS": out}))
+    return tidy(tpl(("uci", "wireless"), {"WIFI_BLOCKS": out}))
 
 
 def render_firewall(spec, svc):
@@ -194,7 +203,7 @@ def render_firewall(spec, svc):
         if ts.get("force_derp"):
             extra += section("include", "wrt_endpoint_nft", opt("type", "script") +
                              opt("path", "/usr/local/sbin/wrt-endpoint-nft-sync") + opt("fw4_compatible", "1"))
-    return tidy(subst(_read("uci", "firewall"), {"WAN_NETWORKS": nets, "EXTRA_BLOCK": "\n" + extra if extra else ""}))
+    return tidy(tpl(("uci", "firewall"), {"WAN_NETWORKS": nets, "EXTRA_BLOCK": "\n" + extra if extra else ""}))
 
 
 def render_tailscale(spec):
@@ -206,7 +215,7 @@ def render_tailscale(spec):
     prefs += opt("accept_routes", "1" if ts.get("accept_routes") else "0")
     prefs += opt("advertise_exit_node", "1" if ts.get("advertise_exit_node") else "0")
     prefs += "".join(lst("advertise_routes", r) for r in ts.get("advertise_routes", []))
-    return tidy(subst(_read("uci", "tailscale"), {"TS_PORT": ts.get("port", 41641), "PREFS": prefs}))
+    return tidy(tpl(("uci", "tailscale"), {"TS_PORT": ts.get("port", 41641), "PREFS": prefs}))
 
 
 # --------------------------------------------------------------------- Xray
@@ -341,10 +350,10 @@ def build_members(spec, secrets_dir, carry_over=None):
     net, net_mode = render_network(spec, sec)
     out.add("etc/config/network", net, net_mode)
     out.add("etc/config/dhcp", render_dhcp(spec))
-    out.add("etc/config/system", subst(_read("uci", "system"), {"HOSTNAME": spec["router"]["hostname"]}))
+    out.add("etc/config/system", tpl(("uci", "system"), {"HOSTNAME": spec["router"]["hostname"]}))
     out.add("etc/config/dropbear", _read("uci", "dropbear"))
     out.add("etc/config/firewall", render_firewall(spec, svc))
-    out.add("etc/config/reverse_ssh", subst(_read("uci", "reverse_ssh"), {
+    out.add("etc/config/reverse_ssh", tpl(("uci", "reverse_ssh"), {
         "ROUTE": rel.get("route", "wan"), "RELAY_HOST": rel["host"], "RELAY_PORT": rel.get("port", 22),
         "RELAY_USER": rel["remote_user"], "RELAY_REMOTE_PORT": rel["remote_port"]}))
     if "wifi" in spec:
@@ -361,9 +370,11 @@ def build_members(spec, secrets_dir, carry_over=None):
 
     socks = rel.get("socks")
     if socks:
+        # key files serve both owners of the SOCKS session (wrt-priority2 or utri-socks)
         out.add("etc/ssh/wrt-utri-socks/id_ed25519", sec.read("relay.socks.key_file", socks["key_file"], "ssh_private"), 0o600)
         out.add("etc/ssh/wrt-utri-socks/known_hosts", sec.read("relay.socks.known_hosts_file", socks["known_hosts_file"], "known_hosts"))
-        out.add("etc/utri-socks.conf", subst(_read("conf", "utri-socks.conf"), {
+    if socks and "utri-socks" in svc:
+        out.add("etc/utri-socks.conf", tpl(("conf", "utri-socks.conf"), {
             "UTRI_ROUTER_ID": socks["remote_user"][:-len("-socks")], "UTRI_PORT": rel.get("port", 22),
             "UTRI_HOST": rel["host"], "SOCKS_PORT": socks.get("local_port", 1088)}))
 
@@ -375,7 +386,7 @@ def build_members(spec, secrets_dir, carry_over=None):
         out.add("etc/wrt-endpoint/address", hub["ipv4"] + "\n")
         out.add("etc/wrt-priority.json", dump_json(priority_config(spec)))
         cap = spec.get("capture", {})
-        out.add("etc/wrt-capture.conf", subst(_read("conf", "wrt-capture.conf"), {
+        out.add("etc/wrt-capture.conf", tpl(("conf", "wrt-capture.conf"), {
             "INTERVAL": 120, "SRC_EXCLUDE_V4": " ".join(cap.get("src_exclude_v4", [])),
             "HEALTH_MODE": cap.get("health_mode", "local")}))
     if "tailscale" in spec:
@@ -384,7 +395,7 @@ def build_members(spec, secrets_dir, carry_over=None):
         if "auth_key_file" in ts and ident == "fresh":
             out.add("etc/tailscale/authkey", sec.read("tailscale.auth_key_file", ts["auth_key_file"], "tskey") + "\n", 0o600)
         if ts.get("force_derp"):
-            out.add("etc/nftables.d/10-tailscale-force-derp.nft", subst(_read("nft", "force-derp.nft"), {"PORT": ts.get("port", 41641)}))
+            out.add("etc/nftables.d/10-tailscale-force-derp.nft", tpl(("nft", "force-derp.nft"), {"PORT": ts.get("port", 41641)}))
         if "exit_node" in ts:
             out.add("etc/crontabs/root", _read("conf", "crontab-ts-exit"), 0o600)
     if "dns" in spec:
@@ -393,19 +404,17 @@ def build_members(spec, secrets_dir, carry_over=None):
         if item["name"] == "tailscale-mss":
             out.add("etc/nftables.d/12-tailscale-mss.nft", _read("nft", "tailscale-mss.nft"))
         else:
-            out.add("etc/nftables.d/11-camera-wan-only.nft", subst(_read("nft", "camera-wan-only.nft"), {"IP": item["ip"]}))
+            out.add("etc/nftables.d/11-camera-wan-only.nft", tpl(("nft", "camera-wan-only.nft"), {"IP": item["ip"]}))
 
     if carry_over:
         for name, data in sorted(carry_over.items()):
             out.add(name, data, 0o600)
     out.add(paths.SERVICES, "\n".join(svc) + "\n")
-    # unresolved placeholders fail the build (B8)
+    # JSON members are built from dicts; none of their values can carry @NAME@ unless a
+    # template left one. Secret-bearing text files were covered by subst() above.
     for name, (data, _mode) in out.files.items():
-        try:
-            text = data.decode("ascii")
-        except UnicodeDecodeError:
-            raise BundleError("internal: member %s is not ASCII text" % name)
-        left = set(find_placeholders(text)) - ALLOWED_LEFTOVER.get(name, set())
-        if left:
-            raise BundleError("unresolved placeholder in %s: %s" % (name, ", ".join(sorted(left))))
+        if name.endswith(".json"):
+            left = set(find_placeholders(data.decode("ascii", "replace"))) - ALLOWED_LEFTOVER.get(name, set())
+            if left:
+                raise BundleError("unresolved placeholder in %s" % name)
     return out

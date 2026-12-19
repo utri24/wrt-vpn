@@ -290,4 +290,22 @@ contracts of other routers), relay port from inventory, tailscaled port 41651 wi
   `WRT_BUNDLE_CONFIRM_SECS`, `WRT_BUNDLE_REBOOT`, `WRT_BUNDLE_REBOOT_DELAY`,
   `WRT_TS_LOOP_INTERVAL`, `WRT_TS_LOOP_TRIES`.
 - `wrt-upgrade` (ops tool) and the lab acceptance runs are not part of this change.
+- SOCKS owner rule (verified against `tooling/templates/wrt-priority-v2/README.md` and the
+  `utri-socks` README: v2 starts the `ssh -D` session itself and `utri-socks` stays disabled):
+  with `wrt-priority2` in the services the controller owns SOCKS and the builder neither
+  enables `utri-socks` nor renders `/etc/utri-socks.conf`; otherwise `relay.socks` implies
+  `utri-socks`. Both together, or `relay.socks` with neither, fail the dependency check.
+  The `dns` section requires `wrt-dns` for the same reason (dnsmasq `serversfile`).
+- Placeholder check: only the template's own `@NAME@` tokens are looked up (single pass,
+  before and independent of secret values); diagnostics name the template or member only.
+  `check` scans mode-644 members only.
+- Lock: one exclusive `flock` on fd 9 (`/var/lock/wrt-bundle.lock`); the confirm timer and
+  `--boot` retry it (10 s, 30 times). The uploaded archive is copied to a private
+  `/tmp/wrt-bundle.XXXXXX/bundle.tgz` (mode 600) first; only the copy is validated and extracted.
+- The backup also records the enabled service links (`.links`); a restore re-applies them, so
+  rolling back a first apply disables what the bundle enabled. Marker writes
+  (`apply.journal`, `confirm.pending`, `restore.journal`) are checked: a failure aborts before
+  any change (apply) or keeps the journal for boot recovery.
+- Not covered: a real boot of the image (qemu); the container test replays the native restore
+  path (plain extract, then `wrt-vpn-early` and `wrt-vpn-services` with stub inits).
 
