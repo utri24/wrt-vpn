@@ -89,6 +89,22 @@ Abbreviated rows (`…`, `*`) are expanded to exact file-by-file entries in `ove
 the implementation PR, each checked against its template README and the running fleet;
 `overlay.list` is the contract `check-image` tests.
 
+## Prerequisite: templates without infrastructure literals
+
+The scrub of the public import replaced real relay addresses with documentation
+addresses, but some templates use the address as LOGIC, not as an example:
+`reverse_ssh.init` picks its WAN branch with `[ "$host" = <relay IP> ]`,
+`utri-socks.init` defaults `UTRI_HOST` to it, `wrt-capture-sets.nft` lists relay
+addresses as an element set, and `linkmon` has a relay URL. Before the image ships them,
+each template takes these values from configuration only (UCI option or the
+bundle-written file it already reads), with no address literal and no default that
+points at infrastructure: the reverse-SSH branch comes from an explicit option
+(`option route 'wan'` / `'tailscale'`), the capture exemption set is filled at start
+from the relay addresses in configuration. `check-image` asserts that no shipped
+template contains an IPv4 literal outside RFC1918, loopback and the well-known public
+resolvers. The lab preflight runs the NEW template (copied to `/tmp` on lab3 with a
+second listener port), not the init that lab3 runs today.
+
 ## Inputs and pinning (`pins.env`)
 
 | Input | Pin |
@@ -146,6 +162,9 @@ A. Always (idempotent image invariants, also on an upgraded router):
 - firewall: rule `Allow-SSH-WAN` (`src wan`, `proto tcp`, `dest_port 22`, `ACCEPT`),
   added only if no rule with that name exists.
 - system timezone `MSK-3` / `Europe/Moscow` (fleet-wide rule).
+- WAN SSH: the guard is the effective rule, not its name: if no enabled firewall rule
+  accepts `tcp` port 22 from zone `wan`, the script adds (or re-enables and corrects)
+  `Allow-SSH-WAN`.
 
 B. Setup Wi-Fi — the only setup default. Guard: the wireless config is OpenWrt's
 generated default (every `wifi-iface` has `ssid OpenWrt` and the radios are
@@ -157,15 +176,21 @@ replaces it), `encryption psk2`, country `RU`. No repository secret is needed, s
 and pull-request builds produce the same image. Nothing else (hostname, LAN address,
 other UCI) is touched: OpenWrt's defaults stay until the bundle sets them.
 
-C. Service enablement — single owner. The image enables none of our services. The
-bundle writes the list of services it enabled to `/etc/wrt-vpn/enabled-services`
-(kept by sysupgrade). Guard: the file exists. Action: `/etc/init.d/<svc> enable` for
-each listed service. This restores startup links after a configuration-preserving
-upgrade (links themselves are not kept). Without the file, nothing is enabled, so
-first boot of the bare image starts no VPN, relay or Tailscale service (IM6).
+C. Service enablement — single owner, NOT in uci-defaults. The image ships one
+service of its own, `/etc/init.d/wrt-vpn-services` (START=99, enabled at build time,
+after network and firewall). On every boot it reads `/etc/wrt-vpn/enabled-services`
+(written by the bundle, kept by sysupgrade); if the file is absent it does nothing.
+For each listed service it runs `enable` and, when the service is not running,
+`start`. So restored services start already on the first boot after a flash (the rc
+loop of that boot was listed before any link could be created) and have their links
+for the following boots. Without the file nothing is enabled or started: the bare
+image starts no VPN, relay or Tailscale service (IM6).
 
 zram is a package service and enabled by its package. mwan3 is installed but its
-startup link is suppressed at build time (`make image DISABLED_SERVICES="mwan3"`).
+startup link is suppressed at build time
+(`make image DISABLED_SERVICES="mwan3 https-dns-proxy"`; the stock https-dns-proxy
+service rewrites dnsmasq's upstreams when it starts, and the fleet DNS design uses only
+its executable).
 The build also writes `/etc/wrt-vpn/build-info` (image version, git commit, OpenWrt,
 Xray, Tailscale, controller version and sha256).
 
@@ -173,7 +198,8 @@ Xray, Tailscale, controller version and sha256).
 
 `/etc/wrt-vpn/` (bundle-written config and state, incl. `enabled-services`), `/etc/xray/`, `/etc/xray-ts/`,
 `/etc/wrt-priority.json`, `/etc/wrt-priority/`, `/etc/wrt-capture.conf`,
-`/etc/wrt-endpoint/`, `/etc/utri-socks.conf`, `/etc/wrt-ts-exit.conf`,
+`/etc/wrt-endpoint/`, `/etc/utri-socks.conf`, `/etc/wrt-ts-exit.conf`, `/etc/wrt-dns.json`
+(bundle-managed; the image ships a default copy),
 `/etc/ssh/` (router keys for relay and SOCKS),
 `/etc/tailscale/` (node state), `/etc/dropbear/` (host keys, authorized_keys),
 `/root/.ssh/`. OpenWrt keeps `/etc/config` by default.
@@ -201,9 +227,10 @@ Xray, Tailscale, controller version and sha256).
    `baseline-lab2.txt` package in `base.txt` or `removed.txt`.
 3. No startup links for our services in the built rootfs: `/etc/rc.d/` holds no
    `S*`/`K*` link to `xray`, `xray-ts`, `tailscale`, `wrt-priority2`, `wrt-capture`,
-   `wrt-ts-exit`, `reverse_ssh`, `utri-socks`, `wrt-dns-vpn-endpoint`, `wrt-dns`, `mwan3`
-   (ImageBuilder creates links for package services at build time; ours are overlay
-   files, and mwan3 is in `DISABLED_SERVICES`).
+   `wrt-ts-exit`, `reverse_ssh`, `utri-socks`, `wrt-dns-vpn-endpoint`, `wrt-dns`, `mwan3`,
+   `https-dns-proxy` (ImageBuilder creates links for package services at build time;
+   ours are overlay files, the two packages are in `DISABLED_SERVICES`). The only link of
+   ours is `wrt-vpn-services`.
 4. Secrets scan of the unpacked rootfs: no private keys, no UUIDs, no Tailscale auth keys; the
    only password-like value allowed is the setup Wi-Fi key. Infrastructure denylist:
    the denylist patterns come from the repository secret `PUBLIC_DENYLIST`; tag
@@ -222,7 +249,9 @@ after the release:
 Two separate cases:
 
 Case 1, bare image (no restore data): covered offline by `check-image` (rootfs links,
-files, binaries) — a bare remote boot cannot be observed without losing management.
+files, binaries). A booted observation needs a locally recoverable Mi Router 3G; none is
+available now (all are remote), so it is done when one is on hand, or on lab2/lab3
+with on-site help. Until then first-boot behaviour is observed only in case 2.
 
 Case 2, management-only restore on lab3. Remote reflash rule: a router flashed with
 `sysupgrade -n` alone comes up with no key and no relay session, i.e. unreachable.
@@ -247,9 +276,11 @@ shows the relay accepts its key. The uplink and branch used for recovery are rec
      the setup SSID (nobody on site to join it);
    - `xray version`, `tailscale version`, `tailscaled --version`, `wrt-priority2 version`;
      the modem enumerates (cdc_ether);
-   - `/etc/rc.d` has a `reverse_ssh` link (from `enabled-services`) and no link for
-     any other of our services; no xray/tailscaled process runs.
-3. Reboot once, repeat the checks. Record free overlay and RAM.
+   - on this first boot the relay session is up (started by `wrt-vpn-services`);
+     `/etc/rc.d` has links for `wrt-vpn-services` and `reverse_ssh` only among ours;
+     no xray/tailscaled process runs.
+3. Reboot once: the relay comes up from its own link; repeat the checks. Record free
+   overlay and RAM.
 
 lab3 has no production users; its parent prod-a is not touched.
 

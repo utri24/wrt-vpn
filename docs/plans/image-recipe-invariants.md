@@ -15,7 +15,10 @@
   no outbound connection to fleet infrastructure.
 - IM7 SSH from WAN is open but key-only from the first boot; password authentication
   is never accepted on any interface.
-- IM10 A sysupgrade that restores configuration never overwrites it with setup defaults.
+- IM10 A restored configuration is never overwritten with setup defaults. The only
+  setup default is the setup Wi-Fi; it is applied only when the wireless configuration
+  equals OpenWrt's generated default (stock SSID, radios disabled), whether that file
+  was generated on this boot or restored unchanged — both mean "Wi-Fi not configured".
 - IM11 A remote router is never flashed without a restore archive that gives back a
   management path.
 - IM8 The release is traceable from a tag: downloaded binaries are pinned, the
