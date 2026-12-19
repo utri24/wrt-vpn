@@ -46,7 +46,8 @@
     "short_id": "0123456789abcdef",
     "sni": "www.example.com",
     "vision_uuid_file": "vision-uuid",
-    "ts_nano_uuid_file": "nano-uuid"
+    "ts_nano_uuid_file": "nano-uuid",
+    "ts_nano_encryption_file": "nano-encryption"
   },
   "tailscale": {
     "port": 41649,
