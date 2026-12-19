@@ -61,6 +61,17 @@ values are relative paths below `--secrets-dir`. Golden examples:
 | `firewall_rules` | Optional list of extra `config rule` sections written after the standard ones: {`name` (required, `[A-Za-z0-9_-]{1,32}`, unique), `src` (required: `lan`, `wan` or `tailscale`; STA networks are in `wan`; `tailscale` needs the `tailscale` section), `src_ip`, `dest_ip` (IPv4 or CIDR), `proto` (required: `tcp`, `udp`, `tcp udp`, `icmp`), `dest_port` (port or `N-M`; not with `icmp`), `target` (required: `ACCEPT`, `REJECT`, `DROP`), `family` (`ipv4`, the default and only value)}. Unknown fields are rejected. |
 | (no `services` key) | `enabled-services` is always derived from the sections, by one table: `relay` -> `reverse_ssh`; `hub` -> `xray`, `wrt-priority2`, `wrt-dns-vpn-endpoint`; `tailscale` -> `tailscale`, `xray-ts` (+ `wrt-ts-exit` when `exit_node` is set); `capture` -> `wrt-capture` (`wrt-capture.conf` only with the section); `dns` -> `wrt-dns`. **SOCKS owner:** with a hub, `wrt-priority2` starts `ssh -D` on demand and `utri-socks` stays disabled (no `utri-socks.conf`; the key files and the controller's `utri` block are rendered); without a hub, `relay.socks` implies `utri-socks`. Sections that need others are validated (`tailscale`, `capture`, `paths` need `hub`); `ts-exit` and `ts-nano` paths exist only with `tailscale` (`ts-exit` also needs `exit_node`), and `paths.order` naming an unavailable path is an error. |
 
+Xray outbounds are rendered in the flat format of Xray 26.x (`settings.address`, `port`, `id`,
+`flow`, `encryption` for VLESS; `address`, `port` for SOCKS; no `vnext` / `servers`). The tests
+(`tests/test_xray_real.py`) check that and, when `WRT_XRAY_BIN` names an Xray executable, run
+`xray run -test` on the rendered `config.json`, `template.json` and `xray-ts` config; CI installs the
+pinned Xray 26.11.9 (sha256 checked) for this. Xray 26.11.9 refuses a VLESS outbound without TLS or
+encryption unless the address is a private IP or a domain, and the tailnet range `100.64.0.0/10`
+is not private to it: `ts-nano` therefore needs `hub.ts_nano_encryption_file` (the ML-KEM client
+string) in any config that is meant to start: the builder refuses a spec whose `ts-nano` path is
+used (tailscale configured, `ts-nano` in the path order) without it, naming `hub.ts_nano_encryption_file`.
+The golden spec carries a fake one.
+
 Generated whole (not patched): `network`, `dhcp`, `system`, `dropbear`, `firewall` (OpenWrt
 default plus the `tailscale` zone (device `tailscale0`, input/output/forward ACCEPT, so SSH over the tailnet works); not the image's `wrt_vpn_wan_ssh` rule), `reverse_ssh`,
 `tailscale` (settings and a `prefs` section read by `wrt-vpn-services`), `wireless`; plus

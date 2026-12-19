@@ -41,6 +41,7 @@
     "sni": "www.example.com",
     "vision_uuid_file": "vision-uuid",
     "ts_nano_uuid_file": "nano-uuid",
+    "ts_nano_encryption_file": "nano-encryption",
     "xhttp": {"enabled": true, "path": "/lab1-xh"}
   },
   "tailscale": {
