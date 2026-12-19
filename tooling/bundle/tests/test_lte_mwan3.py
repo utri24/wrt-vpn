@@ -183,9 +183,9 @@ class Rendering(support.Workdir):
         self.assertIn("P_TAILNET=1355\nP_MARKED=1360\nP_UNREACH=1361\nP_SKIP=1365\nSKIP_TARGET=2001\n", f["etc/wrt-ts-exit.conf"])
         self.assertNotIn("etc/wrt-ts-exit.conf", self.files(mutated(base(), ("tailscale.ts_exit", DELETE))))
         self.assertNotIn("etc/wrt-ts-exit.conf", self.files(support.golden_spec()))
-        f = self.files(mutated(base(), ("tailscale.ts_exit", {"skip_target": 2001, "p_skip": 1365})))
-        self.assertTrue(f["etc/wrt-ts-exit.conf"].endswith("P_SKIP=1365\nSKIP_TARGET=2001\n"))
-        self.assertNotIn("P_TAILNET", f["etc/wrt-ts-exit.conf"].replace("# /etc", "").replace("P_TAILNET P_MARKED", ""))
+        f = self.files(mutated(base(), ("tailscale.ts_exit", {"p_tailnet": 100, "p_marked": 200})))
+        self.assertTrue(f["etc/wrt-ts-exit.conf"].endswith("P_TAILNET=100\nP_MARKED=200\n"))
+        self.assertNotIn("SKIP", f["etc/wrt-ts-exit.conf"].split("\n", 3)[3])
 
     def test_wrt_lte_config(self):
         f = self.files()
@@ -335,11 +335,33 @@ class Semantics(unittest.TestCase):
 
     def test_ts_exit(self):
         self.assertErr(mutated(base(), ("tailscale.exit_node", DELETE)), "tailscale.ts_exit: needs tailscale.exit_node")
-        self.assertErr(mutated(base(), ("tailscale.ts_exit.p_marked", 1355)), "the four priorities must be distinct")
-        self.assertErr(mutated(base(), ("tailscale.ts_exit.skip_target", 1365)), "tailscale.ts_exit.skip_target: must be above p_skip")
-        # defaults count: a lone small p_skip stays valid, a lone small skip_target does not
-        self.assertErr(mutated(base(), ("tailscale.ts_exit", {"skip_target": 100})), "skip_target: must be above p_skip")
-        self.assertErr(mutated(base(), ("tailscale.ts_exit", {"p_tailnet": 5260})), "must be distinct")
+        # rejected orders (equal or descending), including ones that only fail through the defaults
+        for edit, text in (
+                (("tailscale.ts_exit.p_marked", 1355), "p_tailnet must be below p_marked"),
+                (("tailscale.ts_exit.p_marked", 1370), "p_marked must be below p_unreach"),
+                (("tailscale.ts_exit.p_unreach", 1360), "p_marked must be below p_unreach"),
+                (("tailscale.ts_exit.p_skip", 1361), "p_unreach must be below p_skip"),
+                (("tailscale.ts_exit.skip_target", 1365), "p_skip must be below skip_target"),
+                (("tailscale.ts_exit", {"skip_target": 100}), "p_skip must be below skip_target"),
+                (("tailscale.ts_exit", {"p_tailnet": 5260}), "p_tailnet must be below p_marked")):
+            self.assertErr(mutated(base(), edit), text)
+        self.assertEqual(sem_errs(base()), "")
+        self.assertEqual(sem_errs(mutated(base(), ("tailscale.ts_exit", {"p_tailnet": 100}))), "")
+        self.assertEqual(sem_errs(mutated(base(), ("tailscale.ts_exit", {"p_tailnet": 5254, "p_marked": 5259, "p_unreach": 5262, "p_skip": 5266, "skip_target": 5267}))), "")
+
+    def test_mwan3_section_names_are_one_namespace(self):
+        # a policy named like an interface, a member named like a policy, a policy named like a generated rule
+        s = mutated(base(), ("mwan3.policies.0.name", "wan"), ("mwan3.rules.0.policy", "wan"))
+        self.assertErr(s, "mwan3.policies[0].name: section name collides with mwan3.interfaces[0].name")
+        s = mutated(base(), ("mwan3.members.1.name", "wan_failover"))
+        self.assertErr(s, "mwan3.policies[0].name: section name collides with mwan3.members[1].name")
+        s = mutated(base(), ("mwan3.policies.0.name", "rule0"), ("mwan3.rules.0.policy", "rule0"))
+        self.assertErr(s, "mwan3.rules[0]: section name collides with mwan3.policies[0].name")
+        s = mutated(base(), ("mwan3.members.0.name", "globals"), ("mwan3.policies.0.members", ["globals", "lte_backup"]))
+        self.assertErr(s, "mwan3.members[0].name: section name collides with mwan3.globals")
+        # a default member name equal to an explicit one
+        s = mutated(base(), ("mwan3.members.1.name", "wan_m1_w3"))
+        self.assertErr(s, "section name collides")
 
     def test_mwan3_cross_references(self):
         self.assertErr(mutated(base(), ("mwan3.interfaces.1.name", "nosuch"), ("mwan3.members.1.interface", "nosuch")),

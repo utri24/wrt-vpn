@@ -37,34 +37,39 @@ uptime_s() {
 ts_run() {
 	pidof tailscaled >/dev/null 2>&1 || exit 0
 	sleep "$TS_DELAY"
-	printf '%s\n' "$(uptime_s)" > "$TS_STAMP"
 	logger -t "$TAG" "tailscale reconnect: rebind + xray-ts restart ($1)"
 	tailscale debug rebind
 	[ -x /etc/init.d/xray-ts ] && /etc/init.d/xray-ts restart
 }
 
+# All state changes (stamp, pending marker) happen under the lock; the lock is waited for
+# (the critical sections are a few file operations). Background workers do not inherit it.
 (
-	flock -n 9 || exit 0
+	flock 9 || exit 0
 	now="$(uptime_s)"
 	last="$(cat "$TS_STAMP" 2>/dev/null || echo 0)"
 	case "$last" in ''|*[!0-9]*) last=0 ;; esac
+	if [ -e "$TS_PENDING" ]; then
+		logger -t "$TAG" "tailscale reconnect: $reason folded into pending run"
+		exit 0
+	fi
 	# Uptime resets on reboot while /tmp is cleared too, so last<=now holds.
 	wait_s=$((last + TS_MIN_INTERVAL - now))
 	if [ "$last" -eq 0 ] || [ "$wait_s" -le 0 ]; then
-		# Claim the window before releasing the lock.
 		printf '%s\n' "$now" > "$TS_STAMP"
 		( ts_run "$reason" ) 9>&- >/dev/null 2>&1 &
-		exit 0
-	fi
-	if [ -e "$TS_PENDING" ]; then
-		logger -t "$TAG" "tailscale reconnect: $reason folded into pending run"
 		exit 0
 	fi
 	: > "$TS_PENDING"
 	logger -t "$TAG" "tailscale reconnect: $reason rate-limited, trailing run in ${wait_s}s"
 	(
 		sleep "$wait_s"
-		rm -f "$TS_PENDING"
+		# claim the window and clear the marker atomically with respect to new events
+		(
+			flock 9
+			rm -f "$TS_PENDING"
+			printf '%s\n' "$(uptime_s)" > "$TS_STAMP"
+		) 9>"$TS_LOCK"
 		ts_run "trailing $reason"
 	) 9>&- >/dev/null 2>&1 &
 ) 9>"$TS_LOCK"

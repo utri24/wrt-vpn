@@ -140,7 +140,13 @@ usb_reenumerate() {
 	ifup "$INTERFACE" >/dev/null 2>&1 || true
 }
 
+# One recovery per subshell: the lock trap fires when the subshell ends, so the long-lived
+# `watch` shell never keeps the lock (a trap in the watch shell would hold it after the first run).
 do_recover() {
+	( do_recover_locked "$1" )
+}
+
+do_recover_locked() {
 	local reason=$1 now elapsed=0 last
 
 	with_lock || {
@@ -213,9 +219,13 @@ check_health() {
 }
 
 watch() {
+	local cycles=0
 	sleep "$BOOT_GRACE_SECS"
 	while true; do
 		check_health watchdog || true
+		cycles=$((cycles + 1))
+		# test hook: stop after N cycles (unset in production)
+		[ -z "${WRT_LTE_MAX_CYCLES:-}" ] || [ "$cycles" -lt "$WRT_LTE_MAX_CYCLES" ] || break
 		sleep "$CHECK_INTERVAL_SECS"
 	done
 }

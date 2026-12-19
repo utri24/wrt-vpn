@@ -238,11 +238,14 @@ def ts_exit_errors(spec):
     if "exit_node" not in ts:
         errs.append("tailscale.ts_exit: needs tailscale.exit_node (the ts-exit path)")
     v = ts_exit_values(ts["ts_exit"])
-    prios = [v["p_tailnet"], v["p_marked"], v["p_unreach"], v["p_skip"]]
-    if len(set(prios)) != 4:
-        errs.append("tailscale.ts_exit: the four priorities must be distinct")
-    if v["skip_target"] <= v["p_skip"]:
-        errs.append("tailscale.ts_exit.skip_target: must be above p_skip (goto jumps forward)")
+    # wrt-ts-exit.init installs, in this order: tailnet destinations -> table 52, marked -> table 52,
+    # marked -> unreachable (fail closed, must come after the marked lookup), unmarked -> goto
+    # skip_target (a forward jump, above all four).
+    order = ["p_tailnet", "p_marked", "p_unreach", "p_skip", "skip_target"]
+    for lo, hi in zip(order, order[1:]):
+        if v[lo] >= v[hi]:
+            errs.append("tailscale.ts_exit: %s must be below %s (order p_tailnet < p_marked < p_unreach < p_skip < skip_target; "
+                        "effective values include the defaults)" % (lo, hi))
     return errs
 
 
@@ -275,6 +278,21 @@ def mwan3_errors(spec):
         if len(set(it["trackers"])) != len(it["trackers"]):
             errs.append("%s.trackers: duplicate address" % base)
     members = mwan3_members(spec)
+    # one UCI section namespace per file: every section name must be unique
+    sections = {"globals": "mwan3.globals"}
+    def claim(name, field):
+        if name in sections:
+            errs.append("%s: section name collides with %s (one namespace per mwan3 file)" % (field, sections[name]))
+        else:
+            sections[name] = field
+    for i, it in enumerate(mw["interfaces"]):
+        claim(it["name"], "mwan3.interfaces[%d].name" % i)
+    for i, m in enumerate(members):
+        claim(m["name"], "mwan3.members[%d].name" % i)
+    for i, p in enumerate(mw["policies"]):
+        claim(p["name"], "mwan3.policies[%d].name" % i)
+    for i in range(len(mw["rules"])):
+        claim("rule%d" % i, "mwan3.rules[%d]" % i)
     seen = set()
     for i, m in enumerate(mw["members"]):
         base = "mwan3.members[%d]" % i

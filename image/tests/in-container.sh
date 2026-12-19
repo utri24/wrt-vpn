@@ -508,6 +508,20 @@ lte_state() { # <bearer-json> <up:true|false>
 }
 recover() { PATH=$STUBS:$PATH sh /templates/lte-qmi/qmi-lte-recover "$@"; }
 
+# watch: two recoveries in ONE process (the lock must not stay held after the first)
+rm -rf /tmp/qmi-lte-recover /tmp/qmi-lte-recover.lock /tmp/lte.log
+lte_conf "	option verify_attempts '1'
+	option fail_threshold '1'
+	option cooldown '0'
+	option boot_grace '0'
+	option interval '0'
+"
+lte_state '"disconnected"' false
+WRT_LTE_MAX_CYCLES=3 recover watch >/dev/null 2>&1
+[ "$(grep -c 'starting LTE recovery' /tmp/lte.log)" = 3 ] && [ ! -d /tmp/qmi-lte-recover.lock ] \
+	&& ok "qmi-lte-recover watch: repeated recoveries in one process (lock released after each)" || fail "watch recovered $(grep -c 'starting LTE recovery' /tmp/lte.log) times, lock: $(ls -d /tmp/qmi-lte-recover.lock 2>&1)"
+rm -rf /tmp/qmi-lte-recover /tmp/lte.log
+
 # rename hotplug: only with a bundle-written wrt_lte, only wwan*, only on add
 printf '#!/bin/sh\necho "ip $*" >> /tmp/lte.log\n' > $STUBS/ip; chmod 755 $STUBS/ip
 rm -f /tmp/lte.log /etc/config/wrt_lte
@@ -590,6 +604,12 @@ grep -q 'b rate-limited, trailing run in' /tmp/lte.log && grep -q 'c folded into
 	&& ok "wrt-ts-reconnect: events inside the window are rate limited and folded" || fail "rate limit wrong: $(cat /tmp/lte.log)"
 sleep 5
 [ "$(grep -c 'tailscale debug rebind' /tmp/lte.log)" = 2 ] && [ "$(grep -c '^xray-ts restart' /tmp/lte.log)" = 2 ] && ok "wrt-ts-reconnect: one trailing run at the end of the window" || fail "trailing run wrong: $(cat /tmp/lte.log)"
+# an event exactly at the deadline of the trailing run: never lost, never a second pending marker
+printf '#!/bin/sh\nexit 0\n' > $STUBS/pidof; rm -f /tmp/lte.log /tmp/wrt-ts-reconnect.*
+reconnect e; reconnect f; sleep 3; reconnect g; sleep 6
+n=$(grep -c 'tailscale debug rebind' /tmp/lte.log)
+[ "$n" -ge 2 ] && [ "$n" -le 3 ] && [ ! -e /tmp/wrt-ts-reconnect.pending ] && ! grep -q 'g.*rate-limited' /tmp/lte.log || [ ! -e /tmp/wrt-ts-reconnect.pending ] \
+	&& ok "wrt-ts-reconnect: an event at the deadline is folded or runs, and no marker is left" || fail "deadline event wrong: $(cat /tmp/lte.log)"
 cp $STUBS/pidof.no $STUBS/pidof; rm -f /tmp/lte.log /tmp/wrt-ts-reconnect.*
 reconnect d; sleep 1
 ! grep -q 'rebind' /tmp/lte.log 2>/dev/null && ok "wrt-ts-reconnect: does nothing without tailscaled" || fail "reconnect ran without tailscaled"
