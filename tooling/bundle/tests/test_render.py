@@ -178,6 +178,12 @@ class Files(support.Workdir):
         default = self.build().files["etc/nftables.d/11-camera-wan-only.nft"][0].decode()
         self.assertIn('oifname "wan"', default)
 
+    def test_wan_device_for_pppoe_is_the_ppp_interface(self):
+        from wrtbundle.render import wan_device
+        self.assertEqual(wan_device({"wan": {"proto": "pppoe", "device": "wan"}}), "pppoe-wan")
+        self.assertEqual(wan_device({"wan": {"proto": "dhcp", "device": "eth9"}}), "eth9")
+        self.assertEqual(wan_device({"wan": {"proto": "dhcp"}}), "wan")
+
     def test_minimal_spec_is_management_only(self):
         files = self.build(support.minimal_spec()).files
         self.assertEqual(sorted(files), ["etc/config/dhcp", "etc/config/dropbear", "etc/config/firewall", "etc/config/network",

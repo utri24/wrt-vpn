@@ -186,8 +186,16 @@ def render_wireless(spec, sec):
 
 
 def wan_device(spec):
-    """The WAN network device: the value render_network writes and the nft snippets match."""
-    return spec.get("wan", {}).get("device", "wan")
+    """The interface WAN traffic leaves through, as nft `oifname` sees it.
+
+    DHCP: the WAN network device (the value render_network writes). PPPoE: netifd
+    names the PPP interface `pppoe-<interface>`, and our WAN interface is `wan`, so
+    traffic leaves through `pppoe-wan`, not through the underlying device.
+    """
+    wan = spec.get("wan", {})
+    if wan.get("proto") == "pppoe":
+        return "pppoe-wan"
+    return wan.get("device", "wan")
 
 
 def render_firewall(spec, svc):
