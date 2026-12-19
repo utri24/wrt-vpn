@@ -84,8 +84,10 @@ Only what `overlay.list` names is copied: per-router examples
 | `tooling/templates/wrt-dns/*` (installed, disabled) | as its README says | |
 | RU prefix lists (baseline copy) | `/etc/ru-prefixes.txt` | 0644 |
 
-The implementer verifies each destination against the template README and the
-running fleet; the table is the contract `check-image` tests.
+Also `tooling/templates/tproxy-capture/12-tproxy.sysctl.conf` → `/etc/sysctl.d/12-tproxy.conf` (0644; required by TPROXY).
+Abbreviated rows (`…`, `*`) are expanded to exact file-by-file entries in `overlay.list` in
+the implementation PR, each checked against its template README and the running fleet;
+`overlay.list` is the contract `check-image` tests.
 
 ## Inputs and pinning (`pins.env`)
 
