@@ -1,0 +1,91 @@
+name: image
+
+# Builds the generic Mi Router 3G image with the OpenWrt ImageBuilder from this
+# checkout, checks it, and publishes a GitHub Release on an img-* tag.
+# See docs/plans/image-recipe.md.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['img-*']
+  pull_request:
+    paths:
+      - 'image/**'
+      - 'tooling/templates/xray/**'
+      - 'tooling/templates/tailscale-control-proxy/**'
+      - 'tooling/templates/wrt-priority-v2/**'
+      - 'tooling/templates/tproxy-capture/**'
+      - 'tooling/templates/ts-exit/**'
+      - 'tooling/templates/reverse_ssh/**'
+      - 'tooling/templates/utri-socks/**'
+      - 'tooling/templates/dns-vpn-endpoint/**'
+      - 'tooling/templates/wrt-dns/**'
+      - '.github/workflows/image.yml'
+
+concurrency:
+  group: image-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: install ImageBuilder prerequisites and check tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libncurses-dev zlib1g-dev gawk gettext libssl-dev \
+            xsltproc rsync wget unzip python3 zstd file squashfs-tools qemu-user-static
+      # Tag builds are releases: the manifest must be pinned and the infrastructure
+      # denylist (repository secret) must be present. Pull requests from forks get no
+      # secrets: check-image then runs its generic checks only and says so.
+      - name: release requirements
+        if: startsWith(github.ref, 'refs/tags/img-')
+        run: |
+          echo "REQUIRE_MANIFEST=1" >> "$GITHUB_ENV"
+          echo "REQUIRE_DENYLIST=1" >> "$GITHUB_ENV"
+      - name: build image
+        run: image/build-image
+      - name: check image
+        env:
+          PUBLIC_DENYLIST: ${{ secrets.PUBLIC_DENYLIST }}
+        run: image/check-image
+      # Exactly the release assets, nothing else.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-files
+          path: |
+            image/out/*-squashfs-sysupgrade.bin
+            image/out/*-kernel1.bin
+            image/out/*-rootfs0.bin
+            image/out/sha256sums
+            image/out/manifest.txt
+            image/out/build-info.json
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/img-')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: image-files
+          path: assets
+      - name: publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd assets
+          sha256sum -c sha256sums
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Image $TAG" \
+            --notes "Generic OpenWrt image for the Xiaomi Mi Router 3G, built from commit $GITHUB_SHA. Verify the files with sha256sums. manifest.txt lists the installed packages, build-info.json the pinned inputs." \
+            ./*-squashfs-sysupgrade.bin ./*-kernel1.bin ./*-rootfs0.bin ./sha256sums ./manifest.txt ./build-info.json
