@@ -11,8 +11,13 @@
   no outbound connection to fleet infrastructure.
 - IM7 SSH from WAN is open but key-only from the first boot; password authentication
   is never accepted on any interface.
-- IM8 The release is reproducible from a tag: same inputs (pins + commit) give the same
-  package set and binaries; the release lists sha256 of every asset.
+- IM10 A sysupgrade that restores configuration never overwrites it with setup defaults.
+- IM11 A remote router is never flashed without a restore archive that gives back a
+  management path.
+- IM8 The release is traceable from a tag: downloaded binaries are pinned, the
+  controller is built from the tagged commit with an explicit version, the installed
+  package set must equal the committed expected manifest (name=version), and the
+  release lists the sha256 of every asset. Byte-identical rebuilds are not promised.
 - IM9 The kernel fits the 4 MiB partition; the build fails otherwise.
 
 Faults in scope: a download returns different bytes; a feed package is renamed or

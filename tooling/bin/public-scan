@@ -22,7 +22,7 @@ tskey-'
 list=$(mktemp)
 pats=$(mktemp)
 trap 'rm -f "$list" "$pats"' EXIT INT TERM
-git ls-files | grep -vxF "$self" > "$list"
+git ls-files --cached --others --exclude-standard | grep -vxF "$self" > "$list"
 printf '%s\n' "$builtin" > "$pats"
 
 if [ -f .public-denylist ]; then
