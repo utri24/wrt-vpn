@@ -7,3 +7,5 @@ vault/
 /image/build/
 /image/out/
 __pycache__/
+/image/build-malta/
+/image/out-malta/

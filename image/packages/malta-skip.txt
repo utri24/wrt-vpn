@@ -1,0 +1,6 @@
+# Packages of base.txt that the malta/le boot-test image (build-image --target malta)
+# leaves out because the malta target does not offer them. Everything else of base.txt
+# is installed, including the radio, USB and modem drivers (the qemu board has no such
+# hardware; the packages and their init and hotplug scripts still install and boot).
+kmod-crypto-hw-eip93	MT7621 crypto engine driver: not built for malta
+ubi-utils	needs the UBI kernel support: not offered for malta

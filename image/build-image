@@ -11,6 +11,12 @@
 #   --work DIR         scratch directory (default image/build)
 #   --out DIR          release files (default image/out)
 #   --print-version    print the resolved version and exit
+#   --target T         ramips (default): the Mi Router 3G release image.
+#                      malta: the CI boot-test image (OpenWrt malta/le, booted under
+#                      qemu-system-mipsel by image/tests/qemu/run-boot-test). Same overlay
+#                      and package list (minus packages/malta-skip.txt); only the
+#                      rootfs and kernel are written to --out, no release checks.
+#   --test-files DIR   malta only: install DIR as /root/qemu-test in the image
 #   --update-manifest  write packages/expected-manifest.txt from this build
 #                      instead of comparing with it
 # Environment:
@@ -25,6 +31,8 @@ out="$here/out"
 version=""
 update_manifest=0
 print_version=0
+target=ramips
+test_files=
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -33,6 +41,8 @@ while [ $# -gt 0 ]; do
 	--out) out=$2; shift 2 ;;
 	--update-manifest) update_manifest=1; shift ;;
 	--print-version) print_version=1; shift ;;
+	--target) target=$2; shift 2 ;;
+	--test-files) test_files=$2; shift 2 ;;
 	-h|--help) sed -n '2,24p' "${BASH_SOURCE[0]}"; exit 0 ;;
 	*) echo "build-image: unknown argument $1" >&2; exit 2 ;;
 	esac
@@ -46,6 +56,16 @@ die() { printf 'build-image: ERROR: %s\n' "$*" >&2; exit 1; }
 # shellcheck source=setup-wifi.env
 . "$here/setup-wifi.env"
 [ -n "${SETUP_WIFI_SSID:-}" ] && [ -n "${SETUP_WIFI_KEY:-}" ] || die "setup-wifi.env must set SETUP_WIFI_SSID and SETUP_WIFI_KEY"
+
+case "$target" in
+ramips) ;;
+malta)
+	IB_FILE=$MALTA_IB_FILE; IB_URL=$MALTA_IB_URL; IB_SHA256=$MALTA_IB_SHA256
+	OPENWRT_PROFILE=$MALTA_PROFILE ;;
+*) die "unknown --target '$target' (ramips or malta)" ;;
+esac
+[ -z "$test_files" ] || [ "$target" = malta ] || die "--test-files needs --target malta"
+[ -z "$test_files" ] || [ -d "$test_files" ] || die "--test-files: $test_files is not a directory"
 
 commit=$(git -C "$repo" rev-parse HEAD)
 # The version is given explicitly (--version or IMAGE_VERSION: the workflow passes
@@ -166,9 +186,23 @@ CONTROLLER_VERSION=$version
 CONTROLLER_SHA256=$ctl_sha
 INFO
 chmod 0644 "$stage/usr/lib/wrt-vpn/build-info"
+if [ -n "$test_files" ]; then
+	mkdir -p "$stage/root/qemu-test"
+	cp -R "$test_files"/. "$stage/root/qemu-test/"
+fi
 
 # --------------------------------------------------------------- packages
 packages=$(sed 's/#.*//' "$here/packages/base.txt" | tr -s ' \t\n' ' ' | sed 's/^ //; s/ $//')
+if [ "$target" = malta ]; then
+	# the boot-test image: the same list without the packages malta cannot take
+	skip=" $(awk '!/^[[:space:]]*(#|$)/ { print $1 }' "$here/packages/malta-skip.txt" | tr '\n' ' ') "
+	kept=
+	for pkg in $packages; do case "$skip" in *" $pkg "*) ;; *) kept="$kept $pkg" ;; esac; done
+	packages=${kept# }
+	# malta's default packages include a simulated radio (mac80211_hwsim); the Mi 3G
+	# test is about a router whose radios are absent, so drop it: no wifi-device at all
+	packages="$packages -kmod-mac80211-hwsim"
+fi
 [ -n "$packages" ] || die "packages/base.txt is empty"
 
 # ------------------------------------------------------------ ImageBuilder
@@ -177,12 +211,28 @@ rm -rf "$ib_dir"; mkdir -p "$ib_dir"
 log "extract ImageBuilder"
 tar --zstd -xf "$dl/$IB_FILE" -C "$ib_dir" --strip-components=1
 log "make image (profile $OPENWRT_PROFILE)"
+extra_make=
+[ "$target" != malta ] || extra_make="ROOTFS_PARTSIZE=${MALTA_ROOTFS_PARTSIZE:-256}"
+# shellcheck disable=SC2086
 make -C "$ib_dir" image \
 	PROFILE="$OPENWRT_PROFILE" \
 	PACKAGES="$packages" \
 	FILES="$stage" \
 	DISABLED_SERVICES="$disabled" \
-	EXTRA_IMAGE_NAME="wrt-vpn-$version"
+	EXTRA_IMAGE_NAME="wrt-vpn-$version" \
+	$extra_make
+
+if [ "$target" = malta ]; then
+	bin="$ib_dir/bin/targets/malta/le"
+	rootfs=$(ls "$bin"/*-rootfs-ext4.img.gz) || die "no ext4 rootfs image produced"
+	rm -f "$out"/malta-*
+	gzip -dc "$rootfs" > "$out/malta-rootfs.img"
+	cp "$ib_dir"/build_dir/target-*/linux-malta_le/vmlinux.elf "$out/malta-vmlinux.elf"
+	sed -E 's/^([^ =]+) - /\1=/' "$bin"/*.manifest | LC_ALL=C sort -u > "$out/malta-manifest.txt"
+	log "done (malta boot-test image): $out"
+	ls -l "$out"
+	exit 0
+fi
 
 bin="$ib_dir/bin/targets/ramips/mt7621"
 rm -f "$out"/*.bin "$out"/*.txt "$out"/*.json "$out"/sha256sums

@@ -56,6 +56,12 @@ first-boot defaults script, `wrt-vpn-early`, `wrt-vpn-services` and `wrt-bundle-
 25.12.6 rootfs container, and checks the version rule of `build-image`. The version is never
 found from HEAD's tags: the workflow passes the `img-*` tag as `IMAGE_VERSION`.
 
+Boot test: `image/tests/qemu/run-boot-test` (CI job `boot-test`) builds a malta/le image from
+the same overlay and package list (`build-image --target malta`), boots it under
+`qemu-system-mipsel` and checks the first-boot defaults, `wrt-vpn-early`,
+`wrt-vpn-services`, a native bundle restore and the confirm timer on the real rc loop.
+Approach, stages and limits: [tests/qemu/README.md](tests/qemu/README.md).
+
 Migration for existing routers (the bundle writes both): `/etc/utri-socks.conf`
 must set `UTRI_HOST` (the init has no default and refuses to start without it), and
 every `reverse_ssh` relay section needs `option route 'wan'` or `'tailscale'`.

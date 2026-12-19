@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Boots the malta boot-test image under qemu-system-mipsel and drives it over the
+serial console (standard library only). Called by run-boot-test.
+
+  boot-test --kernel vmlinux.elf --rootfs rootfs.img --log transcript.txt
+
+Stages (each runs /root/qemu-test/guest.sh <phase> in the guest and parses its
+"ok"/"FAIL" lines; a missing or failed phase fails the test):
+  1 bare       first boot of the bare image
+  2 tamper     undo the invariants, reboot (real reboot)
+  3 repaired   second boot: wrt-vpn-early repaired them
+  4 restored   `sysupgrade --restore-backup` of the golden bundle, reboot, check
+  5 staged     wrt-bundle-apply of a second bundle, its own reboot, check
+  6 rearm      re-arm the confirm timer with the test hook, never confirm; the timer
+               restores the previous bundle and reboots by itself
+  7 rolledback check the restored state
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+
+BOOT_TIMEOUT = 420     # TCG boot of a malta image with a few hundred packages
+CMD_TIMEOUT = 240
+PASSWORD = os.environ.get("BOOT_TEST_ROOT_PASSWORD", "boot-test-pw")
+
+
+class Console:
+    def __init__(self, argv, log):
+        self.log = open(log, "wb")
+        self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, bufsize=0)
+        self.buf = b""
+        self.lock = threading.Lock()
+        self.alive = True
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        while True:
+            chunk = os.read(self.proc.stdout.fileno(), 4096)
+            if not chunk:
+                self.alive = False
+                return
+            self.log.write(chunk)
+            self.log.flush()
+            with self.lock:
+                self.buf += chunk
+
+    def mark(self):
+        with self.lock:
+            self.buf = b""
+
+    def expect(self, pattern, timeout):
+        rx = re.compile(pattern.encode() if isinstance(pattern, str) else pattern)
+        end = time.time() + timeout
+        while time.time() < end:
+            with self.lock:
+                m = rx.search(self.buf)
+                if m:
+                    out = self.buf[:m.end()]
+                    self.buf = self.buf[m.end():]
+                    return out.decode("utf-8", "replace"), m
+            if not self.alive:
+                raise RuntimeError("qemu exited")
+            time.sleep(0.2)
+        raise TimeoutError("timeout waiting for %r" % pattern)
+
+    def send(self, text):
+        self.proc.stdin.write(text.encode())
+        self.proc.stdin.flush()
+
+    def wait_boot(self):
+        """Wait for the console, get a root shell (logging in with the test password
+        when the bundle set a root password hash), then wait until procd logged the
+        end of the boot (the line goes to syslog, not to the console)."""
+        self.expect(r"Please press Enter to activate this console", BOOT_TIMEOUT)
+        end = time.time() + BOOT_TIMEOUT
+        logged_in = False
+        while True:
+            self.mark()
+            self.send("\r")
+            try:
+                _, m = self.expect(r"(login: |root@\S+:\S*# )", 30)
+            except TimeoutError:
+                if time.time() > end:
+                    raise
+                continue
+            if m.group(1) == "login: ":
+                self.send("root\r")
+                self.expect(r"Password: ", 30)
+                self.send(PASSWORD + "\r")
+                self.expect(r"root@\S+:\S*# ", 30)
+                logged_in = True
+            self.mark()
+            rc, _ = self.run("logread | grep -q 'procd: - init complete -'", 60)
+            if rc == 0:
+                break
+            if time.time() > end:
+                raise TimeoutError("boot did not complete")
+            time.sleep(5)
+        if logged_in:
+            print("   console login with the bundle's root password worked", flush=True)
+        # the first-boot jobs and detached helpers may still be settling
+        time.sleep(10)
+
+    def run(self, cmd, timeout=CMD_TIMEOUT):
+        self.send(cmd + "; echo __DONE_$?__\r")
+        out, m = self.expect(r"__DONE_(\d+)__", timeout)
+        return int(m.group(1)), out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--kernel", required=True)
+    ap.add_argument("--rootfs", required=True)
+    ap.add_argument("--log", required=True)
+    ap.add_argument("--memory", default="512")
+    a = ap.parse_args()
+
+    argv = ["qemu-system-mipsel", "-M", "malta", "-m", a.memory,
+            "-kernel", a.kernel,
+            "-append", "root=/dev/sda console=ttyS0 rootwait",
+            "-drive", "file=%s,format=raw,if=ide" % a.rootfs,
+            "-nodefaults", "-display", "none", "-monitor", "none", "-serial", "stdio",
+            "-netdev", "user,id=n0", "-device", "pcnet,netdev=n0,romfile="]
+    con = Console(argv, a.log)
+    results = {}
+    started = time.time()
+
+    def phase(name, timeout=CMD_TIMEOUT):
+        print("== phase %s (t+%ds)" % (name, time.time() - started), flush=True)
+        rc, out = con.run("sh /root/qemu-test/guest.sh %s" % name, timeout)
+        got = False
+        for line in out.replace("\r", "").split("\n"):
+            line = line.rstrip()
+            if line.startswith("ok ") or line.startswith("FAIL "):
+                print("   " + line, flush=True)
+            m = re.match(r"PHASE (\w+) fails=(\d+)", line)
+            if m and m.group(1) == name:
+                results[name] = int(m.group(2))
+                got = True
+        if not got:
+            results[name] = -1
+            print("   FAIL  phase %s did not report (rc=%d); output tail:" % (name, rc))
+            print("\n".join("      " + l for l in out.replace("\r", "").split("\n")[-15:]))
+
+    def reboot_into_next(cmd, label):
+        print("== %s: reboot (t+%ds)" % (label, time.time() - started), flush=True)
+        con.mark()
+        con.send(cmd + "\r")
+        con.wait_boot()
+
+    try:
+        print("== boot 1 (t+0s)", flush=True)
+        con.wait_boot()
+        phase("bare")
+        phase("tamper")
+        reboot_into_next("sync; reboot", "tamper")
+        phase("repaired")
+        # native restore: what LuCI "Restore backup" and `sysupgrade -f` do, then boot
+        print("== native restore of the golden bundle", flush=True)
+        rc, out = con.run("sysupgrade --restore-backup /root/qemu-test/golden.tgz")
+        if rc != 0:
+            results["restore"] = -1
+            print("   FAIL  sysupgrade --restore-backup rc=%d: %s" % (rc, out[-300:]))
+        reboot_into_next("sync; reboot", "restore")
+        phase("restored")
+        # a second bundle through wrt-bundle-apply: validates, backs up, stages, reboots
+        print("== wrt-bundle-apply of the second bundle", flush=True)
+        con.mark()
+        con.send("wrt-bundle-apply --force-router /root/qemu-test/second.tgz; echo __APPLIED_$?__\r")
+        _, m = con.expect(r"__APPLIED_(\d+)__", 120)
+        if m.group(1) != b"0":
+            results["apply"] = -1
+            print("   FAIL  wrt-bundle-apply failed rc=%s" % m.group(1).decode())
+        con.mark()
+        # the apply reboots by itself after its delay
+        con.wait_boot()
+        phase("staged")
+        print("== re-arm confirm timer, no confirmation", flush=True)
+        phase("rearm")
+        con.mark()
+        con.wait_boot()     # the timer restores the previous bundle and reboots by itself
+        phase("rolledback")
+    except Exception as e:  # noqa: BLE001
+        print("FAIL  boot test aborted: %s: %s" % (type(e).__name__, e))
+        results["abort"] = -1
+    finally:
+        try:
+            con.proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+    expected = ["bare", "tamper", "repaired", "restored", "staged", "rearm", "rolledback"]
+    bad = [k for k in expected if results.get(k) != 0] + [k for k in ("restore", "apply", "abort") if k in results]
+    print()
+    print("boot test: %d phases, %ds, transcript %s" % (len(results), time.time() - started, a.log))
+    if bad:
+        print("boot test FAILED in: %s" % " ".join(bad))
+        sys.exit(1)
+    print("boot test: all passed")
+
+
+if __name__ == "__main__":
+    main()
