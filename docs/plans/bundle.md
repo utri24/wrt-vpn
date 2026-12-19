@@ -26,32 +26,43 @@ The builder never embeds real values in the public repo and never prints secret 
 
 ## Image changes this plan requires (delivered with the bundle work, next image tag)
 
-1. `wrt-vpn-services` becomes the per-boot owner of the image invariants: on EVERY boot,
-   before starting services, it asserts dropbear key-only and the `wrt_vpn_wan_ssh`
-   rule (same code as uci-defaults part A, moved into a shared helper
-   `/usr/lib/wrt-vpn/invariants.sh`), so a bundle's whole-file `firewall`/`dropbear`
-   can never remove them after a restore + reboot. uci-defaults keeps calling the
-   helper on first boot.
-2. `wrt-vpn-services` also DISABLES our services that are absent from
-   `enabled-services` (known set: the image's own inits), so a restored bundle that drops
-   a service takes effect on the LuCI/sysupgrade path too.
-3. Root password: `/etc/wrt-vpn/root-password-hash` (bundle member) is applied by
-   `wrt-vpn-services` to the root field of `/etc/shadow` with an in-place edit; bundles
-   never contain `/etc/shadow`.
-4. Tailscale enrollment: the image's `tailscale.init`, after starting tailscaled, runs
-   `tailscale up --auth-key=file:/etc/tailscale/authkey <flags from /etc/config/tailscale>`
-   once when the node is not logged in and the key file exists, then deletes the key
-   file. Flags (`exit_node`, `accept_routes`, `hostname`) come from UCI written by the
-   bundle.
-5. `reverse_ssh.init`: `option port` (relay sshd port) passed as `-p`; default 22.
-6. Interrupted-apply recovery: `wrt-vpn-services` on boot, if
-   `/etc/wrt-vpn/apply.journal` exists, restores the backup it names and removes it
-   (see Apply).
-7. `wrt-bundle-apply` added to `overlay.list` (`/usr/sbin/wrt-bundle-apply`, 0755).
+Design rule (simplification after review round 2): every delivery path ends in the SAME
+boot sequence. There is no live service restart logic: `wrt-bundle-apply` stages the
+bundle and reboots, exactly like `sysupgrade -f` and LuCI "Restore backup".
+
+1. New early init `wrt-vpn-early` (START=15: after `boot`, before `network` 20 and
+   `firewall` 19; enabled in the image). On every boot, in this order:
+   a. Unfinished apply: if `/etc/wrt-vpn/apply.journal` exists, restore the backup it
+      names (files and recorded absences), remove the journal, log it.
+   b. Confirm timer: if `/etc/wrt-vpn/confirm.pending` exists (written by apply, see
+      below), start a detached 10-minute timer; when it expires without
+      `wrt-bundle-apply --confirm`, it restores the previous backup the same way and
+      reboots once. The pending marker is removed by the restore, so this cannot loop.
+   c. Image invariants (the code of uci-defaults part A, moved to
+      `/usr/lib/wrt-vpn/invariants.sh` and shared): dropbear key-only, `wrt_vpn_wan_ssh`
+      rule first. They run before `firewall` and `dropbear` start, so no reload is needed.
+   d. Root password: `/etc/wrt-vpn/root-password-hash` → root field of `/etc/shadow`
+      (in-place edit; bundles never contain `/etc/shadow`).
+   e. Service links: enable the services in `/etc/wrt-vpn/enabled-services`, disable our
+      services (the image's known init set) that are absent from it. Links are set before
+      the rc loop reaches them... except that rc lists links at its start; therefore
+      services enabled here for the first time are started by `wrt-vpn-services` (99)
+      as today, and services disabled here are stopped by it if running.
+2. `wrt-vpn-services` (99): start listed services not yet running; then Tailscale
+   enrollment and preferences (below).
+3. Tailscale: when `/etc/tailscale/authkey` exists and the node is not logged in, a
+   detached loop (every 30 s, up to 1 h) runs `tailscale up --auth-key=file:...
+   <flags>` once Xray's listener for the control proxy is up; it deletes the key file
+   only after `BackendState` is `Running`. On every boot `tailscale set <flags>` applies
+   the bundle's preferences (`exit_node`, `hostname`, `accept_routes`) to an enrolled
+   node, so `identity = keep` bundles also update preferences.
+4. `reverse_ssh.init`: `option port` (relay sshd port) passed as `-p`; default 22.
+5. `wrt-bundle-apply` added to `overlay.list` (`/usr/sbin/wrt-bundle-apply`, 0755);
+   `wrt-vpn-early` likewise, enabled at build time.
 
 ## Bundle format
 
-A gzip tar whose members are absolute-path files relative to `/` (exactly what OpenWrt's
+A gzip tar whose members are files named by their path relative to `/` (no leading slash) (exactly what OpenWrt's
 `sysupgrade -f`, `sysupgrade --restore-backup` and LuCI "Restore backup" accept):
 
 - the generated config files at their final paths (only files the builder renders; no
@@ -89,14 +100,16 @@ JSON (stdlib only; no YAML dependency). Top-level keys, each optional unless mar
 - `router` (required): id; `hostname`; `timezone` (default `MSK-3`/`Europe/Moscow`).
 - `identity`: `fresh` (new Tailscale login with `tailscale.auth_key_file`; new host keys
   generated on the router) or `keep` (carry-over archive path collected from the router).
-- `wan`: `proto` (`dhcp` | `pppoe` | `static`), `macaddr` (the ISP-registered MAC; written
+- `wan`: `proto` (`dhcp` | `pppoe`; static WAN is out of scope for v1), `macaddr` (the ISP-registered MAC; written
   to the WAN device), `metric`; pppoe credentials by file reference.
 - `lan`: `ipaddr`, `netmask`, `dhcp` range, `static_leases` [{name, mac, ip}], `routes`.
 - `modem` (optional): `proto` (`qmi` | `dhcp` for HiLink), `device`, `metric`, `apn_file`.
 - `wifi`: per band (`2g`, `5g`): `ssid`, `key_file`, `encryption` (default `psk2`),
   `channel`, `country`; `disabled`.
 - `root_password_file` (hash written to `/etc/shadow` root line only).
-- `authorized_keys_file`.
+- `authorized_keys_file` (REQUIRED: the operator's way in over WAN and the relay).
+- `serial` (REQUIRED): `YYYY-MM-DD.N`; `bundle-info.created` = that date at 00:00 UTC
+  plus N seconds, used as the tar member mtime.
 - `relay` (REQUIRED): `host`, `port` (sshd, default 22), `remote_user`, `remote_port`,
   `route` (`wan`), key and known_hosts files. `reverse_ssh` is always in
   `enabled-services`; the builder rejects a `services` list without it (B6); `socks`: `remote_user`, key and known_hosts files, `local_port`.
@@ -145,42 +158,38 @@ counter the operator bumps), not the clock, so builds are deterministic (B7).
 
 ## Apply (`/usr/sbin/wrt-bundle-apply`, ash, in the image)
 
-`wrt-bundle-apply [--force-router] <bundle.tgz>`
+`wrt-bundle-apply [--force-router] <bundle.tgz>` | `--confirm` | `--rollback`
 
 1. Validate the whole archive (canonical member rules, allowed paths) and read
-   `bundle-info`; refuse if `router` differs from the router's current
-   `/etc/wrt-vpn/bundle-info` router (unless `--force-router`, used for the first bundle
-   on a router in setup state), or if the image is older than `image_min`.
-2. Re-exec itself detached (`setsid`, output to `/tmp/wrt-bundle-apply.log`) so a dropped
-   operator session cannot interrupt it.
-3. Back up the current versions of all member paths (and the list of paths that did not
-   exist) to `/etc/wrt-vpn/backup/<serial>.tgz` (keep 3); write
-   `/etc/wrt-vpn/apply.journal` naming that backup; `sync`.
-4. Extract to `/tmp/bundle-stage/`, then move each file into place (same-filesystem
-   rename where possible); run the image's migrations; `sync`; remove the journal. If
-   the router reboots in between, `wrt-vpn-services` restores the backup at boot (image
-   change 6), so the router comes up on the previous complete bundle.
-5. Services: removed from `enabled-services` → `disable` + `stop`; new ones → enable +
-   start in rc order; services whose files changed (map member path → service) →
-   restart; `firewall` if firewall/nft changed; `network` if network/wireless changed;
-   `dnsmasq` after `wrt-dns`. `reverse_ssh` is handled LAST, and only if one of its files
-   changed (B6).
-6. Health: after 30 s check each enabled service has a running instance (`ubus call
-   service list`) and that the relay ssh process is alive; print a per-service result,
-   exit non-zero on any failure. The previous bundle stays available for
-   `wrt-bundle-apply --rollback` (applies the last backup the same way).
+   `bundle-info`; refuse if `router` differs from `/etc/wrt-vpn/bundle-info`'s router
+   (unless `--force-router`: first bundle on a router in setup state), or if the image
+   (`/usr/lib/wrt-vpn/build-info`) is older than `image_min`.
+2. Back up the current versions of every member path AND of every file listed in
+   `/etc/wrt-vpn/bundle-files` (the previous bundle's member list), recording paths that
+   do not exist, to `/etc/wrt-vpn/backup/<serial>.tgz` (keep 3). The backup is itself
+   applied by the same restore routine, which also removes recorded absences.
+3. Write `/etc/wrt-vpn/apply.journal` (names the backup), `sync`; remove files of the
+   previous bundle that the new one no longer contains; extract; write
+   `/etc/wrt-vpn/bundle-files`; write `/etc/wrt-vpn/confirm.pending`; remove the journal;
+   `sync`.
+4. Reboot (detached, after 5 s, so the operator sees the summary).
+5. The router boots through the common sequence. The operator verifies management and
+   runs `wrt-bundle-apply --confirm` (removes `confirm.pending` and stops the timer). No
+   confirmation within 10 minutes → automatic restore of the previous bundle and one
+   reboot (image change 1b). `--rollback` restores the last backup on demand (same
+   routine, then reboot).
 
-LuCI path: "Restore backup" does not run `wrt-bundle-apply`; it restores and reboots,
-and `wrt-vpn-services` (with image changes 1–4) asserts the invariants, applies the root
-password, enables/disables services per the list and starts them. So the bundle must be
-correct as files alone (B3); `wrt-bundle-apply` only adds checks, backups and live
-restarts.
+sysupgrade/LuCI paths: no backup, journal or confirm timer (the router had no bundle or
+the operator is on site). Remote `sysupgrade -f` is run only by the ops tool
+`wrt-upgrade`, which reads the router's current `bundle-info` (or, for a router not yet
+on a bundle, its hostname) over SSH and refuses a bundle for another router unless
+`--force-router`. LuCI restore has no target check by construction; it is used only on
+routers in setup state (B5 scope), the file name carries the router id, and the
+procedure tells the operator to compare it with the label on the router.
 
-Target check on the restore paths: remote `sysupgrade -f` is run only by the ops tool
-`wrt-upgrade`, which reads the router's current `bundle-info` (or hostname for a router
-not yet on a bundle) and refuses a bundle for another router unless `--force-router`.
-LuCI restore is used only on routers in setup state (no identity to lose); the
-procedure says so, and the bundle file name carries the router id.
+`image_min` on the native restore paths: the bundle is built for an image tag and
+`wrt-upgrade` flashes that image together with it; LuCI users flash the release named
+in the bundle's README line.
 
 ## lab1 first bundle (the acceptance target)
 
@@ -197,12 +206,15 @@ contracts of other routers), relay port from inventory, tailscaled port 41651 wi
 - Golden test: a fake spec + fake secrets (documentation values) → expected member list
   and rendered files committed under `tooling/bundle/testdata/`.
 - Apply tests in the pinned OpenWrt rootfs container (as image/tests): refuse wrong
-  router, refuse bad paths, backup written, enabled-services diff, restart mapping (with
-  stub init scripts).
+  router, refuse bad paths, backup and absences recorded, files of the previous bundle
+  removed, journal recovery after an interrupted extract, confirm timer expiry restores
+  the previous bundle, `--rollback`, `wrt-vpn-early` link enable/disable.
 - CI runs both. `public-scan` over testdata.
-- Lab: build lab3's bundle from a spec equal to its current state and apply it to lab3
-  (`wrt-bundle-apply`): no functional change, services restarted only where files changed.
-  Then lab1 commissioning.
+- Lab (on the image tag that contains these changes): build lab3's bundle from a spec
+  equal to its current state and apply it with `wrt-bundle-apply` (reboot, confirm);
+  verify relay through the relay itself (`ssh lab3-relay` 64 KiB), WAN-side SSH, and the
+  service checks of the image plan; then one unconfirmed apply to test the automatic
+  restore. Then lab1 commissioning with `wrt-upgrade` (clean, `-n -f`).
 
 ## Risks / open questions
 
