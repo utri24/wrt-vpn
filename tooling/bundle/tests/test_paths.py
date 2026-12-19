@@ -49,5 +49,24 @@ class PathRules(unittest.TestCase):
         self.assertEqual(seg, paths.SEG)
 
 
+class ServiceLists(unittest.TestCase):
+    def test_ours_lists_agree(self):
+        """The image's own service set is spelled out in several scripts; all must match."""
+        root = os.path.join(support.BUNDLE_DIR, "..", "..", "image")
+        files = ["files/usr/sbin/wrt-bundle-apply", "files/etc/init.d/wrt-vpn-early", "files/etc/init.d/wrt-vpn-services",
+                 "tests/qemu/guest.sh"]
+        sets = {}
+        for f in files:
+            with open(os.path.join(root, f)) as fh:
+                m = re.search(r'^OURS="([^"]*)"', fh.read(), re.M)
+            self.assertIsNotNone(m, f)
+            sets[f] = sorted(m.group(1).split())
+        first = sets[files[0]]
+        for f in files:
+            self.assertEqual(sets[f], first, f)
+        for s in ("mwan3", "qmi-bearer-reset", "qmi-lte-watchdog"):
+            self.assertIn(s, first)
+
+
 if __name__ == "__main__":
     unittest.main()

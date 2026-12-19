@@ -119,8 +119,8 @@ class Rendering(support.Workdir):
     def test_sta_defaultroute_and_peerdns(self):
         net = self.files()["etc/config/network"]
         self.assertIn("config interface 'uplink'\n\toption proto 'dhcp'\n\toption metric '25'\n\toption defaultroute '0'\n\toption peerdns '0'\n", net)
-        net = self.files(mutated(base(), ("wifi.2g.sta.0.defaultroute", True), ("wifi.2g.sta.0.peerdns", DELETE)))["etc/config/network"]
-        self.assertIn("config interface 'uplink'\n\toption proto 'dhcp'\n\toption metric '25'\n\n", net)
+        net = self.files(mutated(base(), ("wifi.2g.sta.0.defaultroute", True), ("wifi.2g.sta.0.peerdns", DELETE), ("wifi.2g.sta.0.metric", 300)))["etc/config/network"]
+        self.assertIn("config interface 'uplink'\n\toption proto 'dhcp'\n\toption metric '300'\n\n", net)
         self.assertNotIn("defaultroute", net)
 
     def test_routes_and_rules(self):
@@ -186,6 +186,10 @@ class Rendering(support.Workdir):
         f = self.files(mutated(base(), ("tailscale.ts_exit", {"p_tailnet": 100, "p_marked": 200})))
         self.assertTrue(f["etc/wrt-ts-exit.conf"].endswith("P_TAILNET=100\nP_MARKED=200\n"))
         self.assertNotIn("SKIP", f["etc/wrt-ts-exit.conf"].split("\n", 3)[3])
+
+    def test_modem_metric_defaults_to_500(self):
+        net = self.files(mutated(base(), ("modem.metric", DELETE)))["etc/config/network"]
+        self.assertIn("option pdptype 'ipv4'\n\toption pincode '73190462'\n\toption metric '500'\n", net)
 
     def test_wrt_lte_config(self):
         f = self.files()
@@ -348,6 +352,47 @@ class Semantics(unittest.TestCase):
         self.assertEqual(sem_errs(base()), "")
         self.assertEqual(sem_errs(mutated(base(), ("tailscale.ts_exit", {"p_tailnet": 100}))), "")
         self.assertEqual(sem_errs(mutated(base(), ("tailscale.ts_exit", {"p_tailnet": 5254, "p_marked": 5259, "p_unreach": 5262, "p_skip": 5266, "skip_target": 5267}))), "")
+
+    def test_ts_exit_skip_must_precede_the_tailscale_catchall(self):
+        ok = {"p_tailnet": 5255, "p_marked": 5260, "p_unreach": 5261, "p_skip": 5269, "skip_target": 5300}
+        self.assertEqual(sem_errs(mutated(base(), ("tailscale.ts_exit", ok))), "")
+        for v in (5270, 5271):
+            e = sem_errs(mutated(base(), ("tailscale.ts_exit", dict(ok, p_skip=v, skip_target=6000))))
+            self.assertIn("tailscale.ts_exit.p_skip: must be below 5270", e)
+
+    def test_network_section_names_are_one_namespace(self):
+        for name, text in (("br_lan", "the LAN bridge device"), ("wan_dev", "wan.macaddr"), ("lan_route0", "lan.routes[0]"),
+                           ("ip_rule1", "ip_rules[1]"), ("loopback", "loopback")):
+            s = mutated(base(), ("wifi.2g.sta.0.network", name))
+            e = sem_errs(s)
+            self.assertIn("section name collides", e, name)
+            self.assertIn("wifi.2g.sta[0].network", e, name)
+            self.assertIn(text, e, name)
+        s = mutated(base(), ("modem.interface", "lan_route1"), ("mwan3.interfaces.1.name", "lan_route1"), ("mwan3.members.1.interface", "lan_route1"))
+        e = sem_errs(s)
+        self.assertIn("section name collides", e)
+        self.assertIn("modem.interface", e)
+        self.assertIn("lan.routes[1]", e)
+        s = mutated(base(), ("wan.macaddr", DELETE), ("wifi.2g.sta.0.network", "wan_dev"))
+        self.assertEqual(sem_errs(s), "")
+
+    def test_main_table_metrics(self):
+        self.assertIn("modem.metric: must be above wan.metric", sem_errs(mutated(base(), ("modem.metric", 100))))
+        self.assertIn("modem.metric: must be above wan.metric", sem_errs(mutated(base(), ("modem.metric", 50))))
+        self.assertEqual(sem_errs(mutated(base(), ("modem.metric", 101))), "")
+        # no explicit metrics: the modem defaults to 500 and wan to netifd's 0
+        s = mutated(base(), ("modem.metric", DELETE), ("wan.metric", DELETE))
+        self.assertEqual(sem_errs(s), "")
+        # a wan metric above the modem default is refused when the modem metric is omitted
+        self.assertIn("modem.metric: must be above wan.metric", sem_errs(mutated(base(), ("modem.metric", DELETE), ("wan.metric", 600))))
+        # STA with a default route
+        s = mutated(base(), ("wifi.2g.sta.0.defaultroute", True))
+        self.assertIn("wifi.2g.sta[0].metric: must be above wan.metric, or set defaultroute false", sem_errs(s))
+        self.assertEqual(sem_errs(mutated(base(), ("wifi.2g.sta.0.defaultroute", True), ("wifi.2g.sta.0.metric", 150))), "")
+        self.assertIn("wifi.2g.sta[0].metric", sem_errs(mutated(base(), ("wifi.2g.sta.0.defaultroute", True), ("wifi.2g.sta.0.metric", 100))))
+        # default STA metric 300 against a high wan metric
+        s = mutated(base(), ("wan.metric", 400), ("wifi.2g.sta.0.defaultroute", True), ("wifi.2g.sta.0.metric", DELETE), ("modem.metric", 500))
+        self.assertIn("wifi.2g.sta[0].metric", sem_errs(s))
 
     def test_mwan3_section_names_are_one_namespace(self):
         # a policy named like an interface, a member named like a policy, a policy named like a generated rule

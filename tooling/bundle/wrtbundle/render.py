@@ -12,7 +12,7 @@ import os
 import re
 
 from . import BundleError, paths
-from .spec import (Secrets, modem_iface, modem_proto, mwan3_members, path_order, services, sta_entries,
+from .spec import (MODEM_DEFAULT_METRIC, Secrets, modem_iface, modem_proto, mwan3_members, path_order, services, sta_entries,
                    sta_network)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -146,8 +146,7 @@ def render_network(spec, sec):
             body += opt("pdptype", "ipv4")
             if "pin_file" in modem:
                 body += opt("pincode", sec.read("modem.pin_file", modem["pin_file"], "pin"))
-        if "metric" in modem:
-            body += opt("metric", modem["metric"])
+        body += opt("metric", modem.get("metric", MODEM_DEFAULT_METRIC))
         if "peerdns" in modem:
             body += opt("peerdns", "1" if modem["peerdns"] else "0")
         if "delegate" in modem:

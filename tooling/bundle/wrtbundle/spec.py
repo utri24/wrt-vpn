@@ -223,6 +223,14 @@ def ip_rule_errors(spec):
     return errs
 
 
+# Tailscale's stock `lookup 52` catch-all rule sits at 5270; the unmarked-traffic skip rule
+# must come before it or unmarked router traffic would use the exit node.
+TAILSCALE_CATCHALL_PRIORITY = 5270
+# default metric of the modem interface when the spec gives none (always behind wan)
+MODEM_DEFAULT_METRIC = 500
+STA_DEFAULT_METRIC = 300
+
+
 def ts_exit_values(ts_exit):
     """Effective values: the wrt-ts-exit defaults overridden by the given keys."""
     v = dict(p_tailnet=5255, p_marked=5260, p_unreach=5261, p_skip=5265, skip_target=32766)
@@ -246,6 +254,47 @@ def ts_exit_errors(spec):
         if v[lo] >= v[hi]:
             errs.append("tailscale.ts_exit: %s must be below %s (order p_tailnet < p_marked < p_unreach < p_skip < skip_target; "
                         "effective values include the defaults)" % (lo, hi))
+    if v["p_skip"] >= TAILSCALE_CATCHALL_PRIORITY:
+        errs.append("tailscale.ts_exit.p_skip: must be below %d (Tailscale's stock table-52 catch-all rule)" % TAILSCALE_CATCHALL_PRIORITY)
+    return errs
+
+
+def network_namespace_errors(spec):
+    """/etc/config/network has one section namespace: devices, interfaces, routes and rules."""
+    errs = []
+    seen = {"loopback": "the loopback interface", "globals": "the globals section", "br_lan": "the LAN bridge device",
+            "lan": "the lan interface", "wan": "the wan interface"}
+
+    def claim(name, field):
+        if name in seen:
+            errs.append("%s: section name collides with %s (one namespace per network file)" % (field, seen[name]))
+        else:
+            seen[name] = field
+    if "macaddr" in spec.get("wan", {}):
+        claim("wan_dev", "wan.macaddr (device section wan_dev)")
+    if "modem" in spec:
+        claim(modem_iface(spec), "modem.interface")
+    for band, i, sta in sta_entries(spec):
+        claim(sta_network(sta), "wifi.%s.sta[%d].network" % (band, i))
+    for i in range(len(spec.get("lan", {}).get("routes", []))):
+        claim("lan_route%d" % i, "lan.routes[%d]" % i)
+    for i in range(len(spec.get("ip_rules", []))):
+        claim("ip_rule%d" % i, "ip_rules[%d]" % i)
+    return errs
+
+
+def metric_errors(spec):
+    """Main-table default routes: wan (netifd default metric 0 when unset) must win over the
+    modem and over any STA that carries a default route."""
+    errs = []
+    wan_metric = spec.get("wan", {}).get("metric", 0)
+    m = spec.get("modem")
+    if m and m.get("metric", MODEM_DEFAULT_METRIC) <= wan_metric:
+        errs.append("modem.metric: must be above wan.metric (%s) so that wan is preferred in the main table"
+                    % ("given" if "metric" in spec.get("wan", {}) else "default 0"))
+    for band, i, sta in sta_entries(spec):
+        if sta.get("defaultroute", True) and sta.get("metric", STA_DEFAULT_METRIC) <= wan_metric:
+            errs.append("wifi.%s.sta[%d].metric: must be above wan.metric, or set defaultroute false" % (band, i))
     return errs
 
 
@@ -400,6 +449,8 @@ def check_semantics(spec):
     errs += ip_rule_errors(spec)
     errs += ts_exit_errors(spec)
     errs += mwan3_errors(spec)
+    errs += network_namespace_errors(spec)
+    errs += metric_errors(spec)
     errs += firewall_rule_errors(spec)
     names = [i["name"] for i in spec.get("extra_nft", [])]
     if len(names) != len(set(names)):

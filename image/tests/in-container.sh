@@ -604,12 +604,13 @@ grep -q 'b rate-limited, trailing run in' /tmp/lte.log && grep -q 'c folded into
 	&& ok "wrt-ts-reconnect: events inside the window are rate limited and folded" || fail "rate limit wrong: $(cat /tmp/lte.log)"
 sleep 5
 [ "$(grep -c 'tailscale debug rebind' /tmp/lte.log)" = 2 ] && [ "$(grep -c '^xray-ts restart' /tmp/lte.log)" = 2 ] && ok "wrt-ts-reconnect: one trailing run at the end of the window" || fail "trailing run wrong: $(cat /tmp/lte.log)"
-# an event exactly at the deadline of the trailing run: never lost, never a second pending marker
+# events around the trailing run: e runs at once, f is pending, g (inside the window) is folded,
+# h (after the trailing run, inside its window) is pending again: exactly 3 runs, no marker left
 printf '#!/bin/sh\nexit 0\n' > $STUBS/pidof; rm -f /tmp/lte.log /tmp/wrt-ts-reconnect.*
-reconnect e; reconnect f; sleep 3; reconnect g; sleep 6
+reconnect e; reconnect f; sleep 1; reconnect g; sleep 4; reconnect h; sleep 6
 n=$(grep -c 'tailscale debug rebind' /tmp/lte.log)
-[ "$n" -ge 2 ] && [ "$n" -le 3 ] && [ ! -e /tmp/wrt-ts-reconnect.pending ] && ! grep -q 'g.*rate-limited' /tmp/lte.log || [ ! -e /tmp/wrt-ts-reconnect.pending ] \
-	&& ok "wrt-ts-reconnect: an event at the deadline is folded or runs, and no marker is left" || fail "deadline event wrong: $(cat /tmp/lte.log)"
+[ "$n" = 3 ] && [ ! -e /tmp/wrt-ts-reconnect.pending ] && grep -q 'g folded into pending run' /tmp/lte.log \
+	&& ok "wrt-ts-reconnect: folded event costs no run, a later event gets its own trailing run (3 runs, marker cleared)" || fail "reconnect sequence wrong ($n runs): $(cat /tmp/lte.log)"
 cp $STUBS/pidof.no $STUBS/pidof; rm -f /tmp/lte.log /tmp/wrt-ts-reconnect.*
 reconnect d; sleep 1
 ! grep -q 'rebind' /tmp/lte.log 2>/dev/null && ok "wrt-ts-reconnect: does nothing without tailscaled" || fail "reconnect ran without tailscaled"
