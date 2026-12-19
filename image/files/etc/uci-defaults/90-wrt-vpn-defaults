@@ -1,0 +1,140 @@
+#!/bin/sh
+# First-boot defaults of the generic wrt-vpn image. OpenWrt runs every uci-defaults
+# script on the first boot of each new image, also after a sysupgrade that restored
+# configuration, so each part guards exactly what it changes.
+#   A. image invariants (idempotent, also on an upgraded router)
+#   B. setup Wi-Fi, only while the wireless config is OpenWrt's generated default
+# Service enablement is not here: see /etc/init.d/wrt-vpn-services.
+
+. /lib/functions.sh
+
+SETUP_ENV=/usr/lib/wrt-vpn/setup-wifi.env
+_log() { logger -t wrt-vpn-defaults "$*"; }
+
+# ---------------------------------------------------------------- A: invariants
+
+# Dropbear: key-only on every interface. At least one listener must serve all
+# addresses on port 22. A section with an Interface restriction is released only
+# when its Port is unset or 22 (a deliberate extra listener on another port is
+# left alone); a section without Interface gets Port 22. If no section ends up
+# open on port 22, the first one is made so.
+DB_OPEN=0
+DB_FIRST=
+_dropbear_section() {
+	local s="$1" v port iface
+	[ -n "$DB_FIRST" ] || DB_FIRST="$s"
+	v=$(uci -q get "dropbear.$s.PasswordAuth"); [ "$v" = off ] || uci set "dropbear.$s.PasswordAuth=off"
+	v=$(uci -q get "dropbear.$s.RootPasswordAuth"); [ "$v" = off ] || uci set "dropbear.$s.RootPasswordAuth=off"
+	port=$(uci -q get "dropbear.$s.Port")
+	iface=$(uci -q get "dropbear.$s.Interface")
+	if [ -n "$iface" ]; then
+		if [ -z "$port" ] || [ "$port" = 22 ]; then
+			uci delete "dropbear.$s.Interface"
+			DB_OPEN=1
+		fi
+	else
+		[ -z "$port" ] || [ "$port" = 22 ] || uci set "dropbear.$s.Port=22"
+		DB_OPEN=1
+	fi
+	return 0
+}
+config_load dropbear
+config_foreach _dropbear_section dropbear
+if [ "$DB_OPEN" != 1 ] && [ -n "$DB_FIRST" ]; then
+	uci -q delete "dropbear.$DB_FIRST.Interface"
+	uci set "dropbear.$DB_FIRST.Port=22"
+fi
+uci -q changes dropbear | grep -q . && uci commit dropbear
+
+# System timezone (fleet-wide rule).
+if [ "$(uci -q get system.@system[0].timezone)" != "MSK-3" ] ||
+	[ "$(uci -q get system.@system[0].zonename)" != "Europe/Moscow" ]; then
+	uci set system.@system[0].timezone='MSK-3'
+	uci set system.@system[0].zonename='Europe/Moscow'
+	uci commit system
+fi
+
+# WAN SSH. The image owns ONE named firewall section, wrt_vpn_wan_ssh: tcp dport 22
+# from zone wan, ACCEPT, no other option. It is recreated on every run and moved
+# in front of every other rule, so a foreign rule (even an earlier REJECT of port
+# 22) can neither shadow nor be confused with it. Foreign rules are not touched.
+# uci reorder takes a position among ALL sections of the file (zones, forwardings
+# and rules alike), so the position is the number of sections before the first
+# foreign rule, counted after our own section was removed.
+SSH_RULE=wrt_vpn_wan_ssh
+uci -q delete "firewall.$SSH_RULE"
+uci set "firewall.$SSH_RULE=rule"
+uci set "firewall.$SSH_RULE.name=Allow-SSH-WAN"
+uci set "firewall.$SSH_RULE.src=wan"
+uci set "firewall.$SSH_RULE.proto=tcp"
+uci set "firewall.$SSH_RULE.dest_port=22"
+uci set "firewall.$SSH_RULE.target=ACCEPT"
+uci set "firewall.$SSH_RULE.enabled=1"
+pos=$(uci -q show firewall | awk -v own="$SSH_RULE" '
+	/^firewall\.[^.=]+=/ {
+		split($0, a, "="); name = substr(a[1], 10)
+		if (name == own) next
+		if (a[2] == "rule") { print n + 0; exit }
+		n++
+	}' | head -n 1)
+[ -z "$pos" ] || uci reorder "firewall.$SSH_RULE=$pos"
+uci commit firewall
+
+# ------------------------------------------------------------ B: setup Wi-Fi
+
+# The wireless config counts as "not configured" only when it equals, option by
+# option and value by value, what OpenWrt generates for this board. The generator
+# of OpenWrt 25.12 is /lib/wifi/mac80211.uc: it prints `uci batch` commands from
+# /etc/board.json and skips radios already present in the config. It is run on an
+# empty temporary config directory (its uci.cursor() is pointed there with sed) and
+# the result is compared with the live config (`uci show`, sorted). Any difference
+# (channel, htmode, SSID, key, country, an extra section) means the config was
+# edited or restored: leave it alone. If the generator cannot be run, nothing is
+# applied (fail safe: Wi-Fi stays as generated, interfaces disabled).
+WIFI_TMP=/tmp/wrt-vpn-wifi.$$
+_wifi_is_default() {
+	local gen=/lib/wifi/mac80211.uc
+	[ -f "$gen" ] && command -v ucode >/dev/null 2>&1 || return 1
+	rm -rf "$WIFI_TMP"; mkdir -p "$WIFI_TMP/conf" "$WIFI_TMP/save" || return 1
+	: > "$WIFI_TMP/conf/wireless"
+	sed "s#uci\.cursor()#uci.cursor('$WIFI_TMP/conf', '$WIFI_TMP/save')#" "$gen" > "$WIFI_TMP/gen.uc" || return 1
+	grep -q "uci.cursor('$WIFI_TMP/conf'" "$WIFI_TMP/gen.uc" || return 1
+	ucode "$WIFI_TMP/gen.uc" > "$WIFI_TMP/batch" 2>/dev/null || return 1
+	[ -s "$WIFI_TMP/batch" ] || return 1
+	uci -c "$WIFI_TMP/conf" -q batch < "$WIFI_TMP/batch" || return 1
+	uci -c "$WIFI_TMP/conf" -q show wireless | sort > "$WIFI_TMP/expected"
+	[ -s "$WIFI_TMP/expected" ] || return 1
+	uci -q show wireless | sort > "$WIFI_TMP/actual"
+	cmp -s "$WIFI_TMP/expected" "$WIFI_TMP/actual"
+}
+
+_wifi_radio() {
+	uci -q delete "wireless.$1.disabled"
+	uci set "wireless.$1.country=RU"
+}
+_wifi_iface() {
+	uci -q delete "wireless.$1.disabled"
+	uci set "wireless.$1.ssid=$SETUP_WIFI_SSID"
+	uci set "wireless.$1.key=$SETUP_WIFI_KEY"
+	uci set "wireless.$1.encryption=psk2"
+	uci set "wireless.$1.network=lan"
+	uci set "wireless.$1.mode=ap"
+}
+
+# `wifi config` normally ran earlier in boot; make sure the generated default exists.
+if [ ! -s /etc/config/wireless ] && command -v wifi >/dev/null 2>&1; then
+	wifi config >/dev/null 2>&1
+fi
+if _wifi_is_default && [ -r "$SETUP_ENV" ]; then
+	. "$SETUP_ENV"
+	if [ -n "$SETUP_WIFI_SSID" ] && [ -n "$SETUP_WIFI_KEY" ]; then
+		config_load wireless
+		config_foreach _wifi_radio wifi-device
+		config_foreach _wifi_iface wifi-iface
+		uci commit wireless
+		_log "setup Wi-Fi applied to the default wireless configuration"
+	fi
+fi
+rm -rf "$WIFI_TMP"
+
+exit 0

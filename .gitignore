@@ -4,3 +4,5 @@ coverage*
 *.test
 vault/
 .public-denylist
+/image/build/
+/image/out/

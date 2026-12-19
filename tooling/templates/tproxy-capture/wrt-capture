@@ -116,6 +116,28 @@ endpoint_set() {
     } | nft -f -
 }
 
+# Relay addresses from configuration: the host of every enabled `route wan`
+# section of /etc/config/reverse_ssh (one source, written by the bundle). They only
+# exempt LAN packets to the relay from capture, so a missing or empty list is not
+# an error. IPv4 literals only.
+management_set() {
+    ips=$(${WRT_CAPTURE_UCI:-uci} -q show reverse_ssh 2>/dev/null | awk '
+        BEGIN { q = sprintf("%c", 39) }
+        {
+            line = $0; sub(/^reverse_ssh\./, "", line)
+            i = index(line, "="); if (!i) next
+            k = substr(line, 1, i - 1); v = substr(line, i + 1); if (substr(v, 1, 1) == q) v = substr(v, 2); if (substr(v, length(v), 1) == q) v = substr(v, 1, length(v) - 1)
+            n = index(k, "."); if (!n) next
+            s = substr(k, 1, n - 1); o = substr(k, n + 1)
+            if (o == "host") h[s] = v; else if (o == "route") r[s] = v; else if (o == "enabled") e[s] = v
+        }
+        END { for (s in h) if (r[s] == "wan" && !(tolower(e[s]) ~ /^(0|off|false|no|disabled)$/) && h[s] ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print h[s] }' | sort -u)
+    [ -n "$ips" ] || return 1
+    for ip in $ips; do
+        nft add element inet split management_v4 "{ $ip }" || return 1
+    done
+}
+
 # Order matters: everything that only matters once packets are marked (sysctl,
 # route, rule) is in place before the nft table starts marking and redirecting.
 up() {
@@ -130,6 +152,7 @@ up() {
     nft -f "$NFT_SETS" || { down; return 1; }
     fill_excludes || { down; return 1; }
     "$LOADER" "$PREFIXES" ru_v4 || { down; return 1; }
+    management_set || log "management set empty (no enabled route wan relay in /etc/config/reverse_ssh); continuing"
     endpoint_set || log "endpoint set not refreshed (no pushed address); continuing, it only exempts LAN packets to the endpoint"
     # A stop may have arrived while this up() was running.
     [ -f "$STOPPING" ] && { down; return 1; }

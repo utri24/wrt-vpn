@@ -7,6 +7,11 @@ D=/root/linkmon; L=$D/log.csv; mkdir -p $D
 # stop growing past about 1 MB
 [ "$(wc -c < $L)" -gt 1000000 ] && exit 0
 now=$(date +%s)
+# Optional /etc/wrt-linkmon.conf (shell-sourced):
+#   LINKMON_RELAY_URL=https://203.0.113.10:8080/   relay row; skipped when unset
+#   LINKMON_RELAY_NAME=relay                       CSV target name of that row
+LINKMON_RELAY_URL=; LINKMON_RELAY_NAME=relay
+[ -r /etc/wrt-linkmon.conf ] && . /etc/wrt-linkmon.conf
 HUB=$(cat /etc/wrt-endpoint/address 2>/dev/null)
 conn() { # name url
   s=""; f=0
@@ -26,7 +31,7 @@ conn ya.ru https://ya.ru/
 conn selectel-ru https://speedtest.selectel.ru/
 conn cloudflare https://speed.cloudflare.com/
 [ -n "$HUB" ] && conn hub "https://$HUB:443/"
-conn utri-de https://203.0.113.10:8080/
+[ -n "$LINKMON_RELAY_URL" ] && conn "$LINKMON_RELAY_NAME" "$LINKMON_RELAY_URL"
 dl selectel-ru https://speedtest.selectel.ru/10MB
 dl cloudflare "https://speed.cloudflare.com/__down?bytes=2097152"
 # through the VPN paths, by the controller's probe inbounds if the shell controller's config is there

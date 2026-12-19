@@ -14,20 +14,39 @@ DEFAULT_LOCAL_PORT=22
 DEFAULT_REMOTE_USER=owrt
 BACKOFF_BIN=/usr/local/sbin/reverse-ssh-backoff
 
+# Route of a relay section (option `route`):
+#   wan        direct ssh -R over the WAN default route to the relay's public sshd
+#              (pinned host key in /etc/ssh/utri-control/known_hosts, ed25519 only).
+#   tailscale  ssh bound to tailscale0 through reverse-ssh-backoff, to a tailnet address.
+# No default address or interface is built in. A section without `route` is
+# treated conservatively: it is a tailscale section only if it names
+# bind_interface 'tailscale0' (the behaviour of sections written before this
+# option existed); otherwise it is skipped with a log line and never goes out over
+# the WAN by accident. Set `route` explicitly in new configs.
 start_relay() {
     local section="$1"
-    local enabled host key local_host local_port remote_port remote_user bind_interface
+    local enabled host key local_host local_port remote_port remote_user bind_interface route
     config_get_bool enabled "$section" enabled 1
     [ "$enabled" -eq 1 ] || return 0
     config_get host "$section" host
     config_get remote_port "$section" remote_port
     config_get bind_interface "$section" bind_interface
+    config_get route "$section" route
     config_get remote_user "$section" remote_user "$DEFAULT_REMOTE_USER"
     config_get key "$section" key "$DEFAULT_KEY"
     config_get local_host "$section" local_host "$DEFAULT_LOCAL_HOST"
     config_get local_port "$section" local_port "$DEFAULT_LOCAL_PORT"
     [ -n "$host" ] && [ -n "$remote_port" ] || return 0
-    if [ "$section" = utri ] && [ "$host" = 203.0.113.10 ]; then
+    if [ -z "$route" ]; then
+        if [ "$bind_interface" = tailscale0 ]; then
+            route=tailscale
+        else
+            logger -t "$SERVICE_NAME" "$section: no route option (wan|tailscale); skipped"
+            return 0
+        fi
+    fi
+    case "$route" in
+    wan)
         [ "$local_host" = 127.0.0.1 ] && [ "$local_port" = 22 ] || return 1
         procd_open_instance "$section"
         procd_set_param command "$SSH_BIN" -F /dev/null -4NT -i "$key" \
@@ -39,15 +58,21 @@ start_relay() {
         procd_set_param stderr 1
         procd_set_param respawn 3600 15 0
         procd_close_instance
+        ;;
+    tailscale)
+        [ "$bind_interface" = "tailscale0" ] || { logger -t "$SERVICE_NAME" "$section: route tailscale needs bind_interface tailscale0; skipped"; return 0; }
+        [ "$local_host" = "127.0.0.1" ] && [ "$local_port" = "22" ] || return 0
+        [ -x "$BACKOFF_BIN" ] || { logger -t "$SERVICE_NAME" "$section: missing $BACKOFF_BIN"; return 1; }
+        procd_open_instance "$section"
+        procd_set_param command "$BACKOFF_BIN" "$SSH_BIN" "$key" "$bind_interface" "$remote_port" "$remote_user" "$host"
+        procd_set_param respawn 3600 5 0
+        procd_close_instance
+        ;;
+    *)
+        logger -t "$SERVICE_NAME" "$section: unknown route '$route' (wan|tailscale); skipped"
         return 0
-    fi
-    [ "$bind_interface" = "tailscale0" ] || return 0
-    [ "$local_host" = "127.0.0.1" ] && [ "$local_port" = "22" ] || return 0
-    [ -x "$BACKOFF_BIN" ] || { logger -t "$SERVICE_NAME" "$section: missing $BACKOFF_BIN"; return 1; }
-    procd_open_instance "$section"
-    procd_set_param command "$BACKOFF_BIN" "$SSH_BIN" "$key" "$bind_interface" "$remote_port" "$remote_user" "$host"
-    procd_set_param respawn 3600 5 0
-    procd_close_instance
+        ;;
+    esac
 }
 
 start_service() { config_load "$SERVICE_NAME"; config_foreach start_relay relay; }

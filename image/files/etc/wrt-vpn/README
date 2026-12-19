@@ -1,0 +1,15 @@
+/etc/wrt-vpn/ holds what the per-router bundle writes. The image itself ships
+only this file. The directory is kept across sysupgrade (/etc/sysupgrade.conf).
+
+enabled-services
+  One init script name per line (blank lines and # comments allowed), for example
+  reverse_ssh. On every boot /etc/init.d/wrt-vpn-services (START=99) reads it.
+  For each listed service that is not yet enabled it runs `enable` and, if the
+  service is not running, `start`, in ascending START order; after starting
+  wrt-dns it restarts dnsmasq. Services that are already enabled are left to the
+  normal rc loop. Without this file nothing is enabled or started: the bare image
+  runs no VPN, relay or Tailscale service and makes no outbound connection to fleet
+  infrastructure.
+
+Image build information (version, commit, pinned inputs) is in
+/usr/lib/wrt-vpn/build-info.

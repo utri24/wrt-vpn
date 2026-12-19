@@ -2,7 +2,7 @@
 # Deployed to /etc/init.d/wrt-capture (issue #30).
 
 USE_PROCD=1
-START=100
+START=95
 STOP=10
 
 start_service() {
