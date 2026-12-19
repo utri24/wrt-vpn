@@ -7,6 +7,9 @@ on:
   workflow_dispatch:
   push:
     tags: ['img-*']
+    # TEMPORARY (branch feat/2-image-recipe): workflow_dispatch needs the file on the
+    # default branch, so the branch push drives the iteration runs. Removed before the PR.
+    branches: ['feat/2-image-recipe']
   pull_request:
     paths:
       - 'image/**'
