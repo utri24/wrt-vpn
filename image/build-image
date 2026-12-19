@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# Build the generic wrt-vpn image for the Xiaomi Mi Router 3G.
+# Runs on x86_64 Linux, locally and in CI (the ImageBuilder is an x86_64 binary
+# tree). Needs: bash curl sha256sum unzip tar zstd make, docker (for the pinned Go
+# container) and the ImageBuilder prerequisites (build-essential gawk rsync
+# python3 file wget ...).
+#
+# Usage: image/build-image [--version V] [--work DIR] [--out DIR] [--update-manifest]
+#   --version          image version: a tag (img-*) or g<short sha> (default)
+#   --work DIR         scratch directory (default image/build)
+#   --out DIR          release files (default image/out)
+#   --update-manifest  write packages/expected-manifest.txt from this build
+#                      instead of comparing with it
+# Environment:
+#   CONTROLLER_BIN     local development only: use this prebuilt linux/mipsle softfloat
+#                      wrt-priority binary instead of building it in the Go container
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$here/.." && pwd)
+work="$here/build"
+out="$here/out"
+version=""
+update_manifest=0
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--version) version=$2; shift 2 ;;
+	--work) work=$2; shift 2 ;;
+	--out) out=$2; shift 2 ;;
+	--update-manifest) update_manifest=1; shift ;;
+	-h|--help) sed -n '2,19p' "${BASH_SOURCE[0]}"; exit 0 ;;
+	*) echo "build-image: unknown argument $1" >&2; exit 2 ;;
+	esac
+done
+
+log() { printf 'build-image: %s\n' "$*"; }
+die() { printf 'build-image: ERROR: %s\n' "$*" >&2; exit 1; }
+
+# shellcheck source=pins.env
+. "$here/pins.env"
+# shellcheck source=setup-wifi.env
+. "$here/setup-wifi.env"
+[ -n "${SETUP_WIFI_SSID:-}" ] && [ -n "${SETUP_WIFI_KEY:-}" ] || die "setup-wifi.env must set SETUP_WIFI_SSID and SETUP_WIFI_KEY"
+
+commit=$(git -C "$repo" rev-parse HEAD)
+if [ -z "$version" ]; then
+	version="g$(git -C "$repo" rev-parse --short=8 HEAD)"
+	if tag=$(git -C "$repo" describe --exact-match --tags --match 'img-*' 2>/dev/null); then version=$tag; fi
+fi
+case "$version" in *[!A-Za-z0-9._-]*|'') die "version '$version' has characters outside [A-Za-z0-9._-]" ;; esac
+log "version $version, commit $commit"
+
+work=$(mkdir -p "$work" && cd "$work" && pwd)
+out=$(mkdir -p "$out" && cd "$out" && pwd)
+dl="$work/dl"; mkdir -p "$dl"
+
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+
+# fetch <url> <file> <sha256>: download once, verify always.
+fetch() {
+	local url=$1 file=$2 want=$3 got
+	if [ -f "$file" ] && [ "$(sha "$file")" = "$want" ]; then
+		log "have $(basename "$file")"
+		return 0
+	fi
+	log "download $(basename "$file")"
+	curl -fsSL --retry 3 --retry-delay 5 -o "$file.part" "$url"
+	got=$(sha "$file.part")
+	if [ "$got" != "$want" ]; then
+		rm -f "$file.part"
+		die "sha256 mismatch for $(basename "$file"): got $got, pinned $want"
+	fi
+	mv "$file.part" "$file"
+}
+
+# ---------------------------------------------------------------- inputs
+fetch "$IB_URL" "$dl/$IB_FILE" "$IB_SHA256"
+fetch "$XRAY_URL" "$dl/xray.zip" "$XRAY_ZIP_SHA256"
+fetch "$TAILSCALE_URL" "$dl/tailscale.tgz" "$TAILSCALE_TGZ_SHA256"
+fetch "$RU_PREFIXES_URL" "$dl/ru-prefixes" "$RU_PREFIXES_SHA256"
+
+inputs="$work/inputs"
+rm -rf "$inputs"; mkdir -p "$inputs"
+unzip -q -j -o "$dl/xray.zip" "$XRAY_BIN_ENTRY" -d "$inputs/x"
+mv "$inputs/x/$XRAY_BIN_ENTRY" "$inputs/xray"; rmdir "$inputs/x"
+[ "$(sha "$inputs/xray")" = "$XRAY_BIN_SHA256" ] || die "extracted $XRAY_BIN_ENTRY does not match the pinned sha256"
+tar -xzf "$dl/tailscale.tgz" -C "$inputs" --strip-components=1 \
+	"tailscale_${TAILSCALE_VERSION}_mipsle/tailscale" "tailscale_${TAILSCALE_VERSION}_mipsle/tailscaled"
+cp "$dl/ru-prefixes" "$inputs/ru-prefixes"
+
+# ------------------------------------------------------------ controller
+dist="$repo/dist"
+ctl_name=wrt-priority-linux-mipsle
+if [ -n "${CONTROLLER_BIN:-}" ]; then
+	log "using CONTROLLER_BIN=$CONTROLLER_BIN (development only)"
+	mkdir -p "$dist"
+	[ "$CONTROLLER_BIN" = "$dist/$ctl_name" ] || cp "$CONTROLLER_BIN" "$dist/$ctl_name"
+else
+	command -v docker >/dev/null || die "docker is required to build the controller in the pinned Go container"
+	log "build controller with $GO_IMAGE"
+	rm -f "$dist/$ctl_name"
+	docker run --rm --user "$(id -u):$(id -g)" \
+		-v "$repo:/src" -w /src \
+		-e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath \
+		-e GOTOOLCHAIN=local -e GOFLAGS=-buildvcs=false \
+		"$GO_IMAGE" make build size-check "VERSION=$version"
+fi
+[ -f "$dist/$ctl_name" ] || die "controller binary $dist/$ctl_name missing"
+ctl_sha=$(sha "$dist/$ctl_name")
+
+# ---------------------------------------------------------------- overlay
+resolve_source() { # <source> -> path
+	case "$1" in
+	repo:*) printf '%s\n' "$repo/${1#repo:}" ;;
+	dl:*) printf '%s\n' "$inputs/${1#dl:}" ;;
+	build:*) printf '%s\n' "$dist/${1#build:}" ;;
+	*) die "overlay.list: unknown source '$1'" ;;
+	esac
+}
+
+stage="$work/files"
+rm -rf "$stage"; mkdir -p "$stage"
+disabled="mwan3 https-dns-proxy"
+rows=0
+while read -r mode dest src extra; do
+	case "$mode" in ''|'#'*) continue ;; esac
+	[ -z "${extra:-}" ] && [ -n "${src:-}" ] || die "overlay.list: bad row: $mode $dest $src"
+	case "$dest" in /*) ;; *) die "overlay.list: destination must be absolute: $dest" ;; esac
+	case "$src" in *routers/*|*.example) die "overlay.list: per-router material must not be installed: $src" ;; esac
+	path=$(resolve_source "$src")
+	[ -f "$path" ] || die "overlay.list: source missing: $src"
+	install -D -m "$mode" "$path" "$stage$dest"
+	rows=$((rows + 1))
+	# prepare_rootfs enables every init script found in the rootfs that is not in
+	# DISABLED_SERVICES; ours are all disabled except the single owner.
+	case "$dest" in
+	/etc/init.d/wrt-vpn-services) ;;
+	/etc/init.d/*) disabled="$disabled ${dest##*/}" ;;
+	esac
+done < "$here/overlay.list"
+log "staged $rows overlay files"
+
+# Everything in image/files must be named in overlay.list.
+while IFS= read -r f; do
+	rel=${f#"$here/"}
+	grep -qE "[[:space:]]repo:image/${rel}\$" "$here/overlay.list" || die "image/$rel is not listed in overlay.list"
+done < <(find "$here/files" -type f | sort)
+
+mkdir -p "$stage/usr/lib/wrt-vpn"
+cat > "$stage/usr/lib/wrt-vpn/build-info" <<INFO
+IMAGE_VERSION=$version
+GIT_COMMIT=$commit
+OPENWRT_VERSION=$OPENWRT_VERSION
+XRAY_VERSION=$XRAY_VERSION
+XRAY_SHA256=$XRAY_BIN_SHA256
+TAILSCALE_VERSION=$TAILSCALE_VERSION
+TAILSCALE_SHA256=$(sha "$inputs/tailscaled")
+CONTROLLER_VERSION=$version
+CONTROLLER_SHA256=$ctl_sha
+INFO
+chmod 0644 "$stage/usr/lib/wrt-vpn/build-info"
+
+# --------------------------------------------------------------- packages
+packages=$(sed 's/#.*//' "$here/packages/base.txt" | tr -s ' \t\n' ' ' | sed 's/^ //; s/ $//')
+[ -n "$packages" ] || die "packages/base.txt is empty"
+
+# ------------------------------------------------------------ ImageBuilder
+ib_dir="$work/imagebuilder"
+rm -rf "$ib_dir"; mkdir -p "$ib_dir"
+log "extract ImageBuilder"
+tar --zstd -xf "$dl/$IB_FILE" -C "$ib_dir" --strip-components=1
+log "make image (profile $OPENWRT_PROFILE)"
+make -C "$ib_dir" image \
+	PROFILE="$OPENWRT_PROFILE" \
+	PACKAGES="$packages" \
+	FILES="$stage" \
+	DISABLED_SERVICES="$disabled" \
+	EXTRA_IMAGE_NAME="wrt-vpn-$version"
+
+bin="$ib_dir/bin/targets/ramips/mt7621"
+rm -f "$out"/*.bin "$out"/*.txt "$out"/*.json "$out"/sha256sums
+sysupgrade=$(ls "$bin"/*"$OPENWRT_PROFILE"-squashfs-sysupgrade.bin) || die "no sysupgrade image produced"
+kernel1=$(ls "$bin"/*"$OPENWRT_PROFILE"-squashfs-kernel1.bin) || die "no kernel1 image produced"
+rootfs0=$(ls "$bin"/*"$OPENWRT_PROFILE"-squashfs-rootfs0.bin) || die "no rootfs0 image produced"
+cp "$sysupgrade" "$kernel1" "$rootfs0" "$out/"
+
+# --------------------------------------------------------------- manifest
+manifest_src=$(ls "$bin"/*"$OPENWRT_PROFILE".manifest) || die "no ImageBuilder manifest produced"
+# "name - version" (apk) or "name=version" -> name=version, sorted.
+sed -E 's/^([^ =]+) - /\1=/' "$manifest_src" | grep -E '^[^ ]+=[^ ]+$' | LC_ALL=C sort -u > "$out/manifest.txt"
+[ -s "$out/manifest.txt" ] || die "empty package manifest"
+expected="$here/packages/expected-manifest.txt"
+if [ "$update_manifest" = 1 ]; then
+	{
+		echo "# name=version of every installed package, sorted. Generated by image/build-image"
+		echo "# --update-manifest from OpenWrt $OPENWRT_VERSION; changed only in a reviewed PR."
+		cat "$out/manifest.txt"
+	} > "$expected"
+	log "wrote $expected"
+elif grep -qvE '^[[:space:]]*(#|$)' "$expected"; then
+	grep -vE '^[[:space:]]*(#|$)' "$expected" | LC_ALL=C sort -u > "$work/expected.sorted"
+	if ! diff -u "$work/expected.sorted" "$out/manifest.txt" > "$work/manifest.diff"; then
+		cat "$work/manifest.diff"
+		die "installed packages differ from packages/expected-manifest.txt (rerun with --update-manifest in a reviewed PR)"
+	fi
+	log "package manifest matches expected-manifest.txt"
+else
+	if [ "${REQUIRE_MANIFEST:-0}" = 1 ]; then die "packages/expected-manifest.txt has no entries"; fi
+	log "WARNING: packages/expected-manifest.txt has no entries; manifest not enforced"
+fi
+
+# ------------------------------------------------------------- build info
+cat > "$out/build-info.json" <<JSON
+{
+  "image_version": "$version",
+  "git_commit": "$commit",
+  "openwrt_version": "$OPENWRT_VERSION",
+  "profile": "$OPENWRT_PROFILE",
+  "xray_version": "$XRAY_VERSION",
+  "xray_sha256": "$XRAY_BIN_SHA256",
+  "tailscale_version": "$TAILSCALE_VERSION",
+  "tailscale_tgz_sha256": "$TAILSCALE_TGZ_SHA256",
+  "tailscale_sha256": "$(sha "$inputs/tailscale")",
+  "tailscaled_sha256": "$(sha "$inputs/tailscaled")",
+  "controller_version": "$version",
+  "controller_sha256": "$ctl_sha",
+  "go_image": "$GO_IMAGE",
+  "image_builder_sha256": "$IB_SHA256"
+}
+JSON
+(cd "$out" && sha256sum -- *.bin manifest.txt build-info.json > sha256sums)
+
+log "done: $out"
+ls -l "$out"

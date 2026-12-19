@@ -1,0 +1,61 @@
+# Install list of the image overlay: the contract that build-image stages and
+# check-image tests. Only files named here are installed.
+#   <mode>  <destination in the image>  <source>
+# Source prefixes:
+#   repo:<path>   file of this repository
+#   dl:<name>     pinned download (xray, tailscale, tailscaled, ru-prefixes)
+#   build:<name>  controller built from this commit (dist/<name>)
+# Nothing under tooling/templates/*/routers/ or named *.example is ever listed.
+
+# Binaries
+0755 /usr/bin/xray                     dl:xray
+0755 /usr/sbin/tailscale               dl:tailscale
+0755 /usr/sbin/tailscaled              dl:tailscaled
+0755 /usr/bin/wrt-priority2            build:wrt-priority-linux-mipsle
+
+# Xray
+0755 /etc/init.d/xray                  repo:tooling/templates/xray/xray.init
+
+# Tailscale control proxy (thin xray-ts) and tailscaled init
+0755 /etc/init.d/tailscale             repo:tooling/templates/tailscale-control-proxy/tailscale.init
+0755 /etc/init.d/xray-ts               repo:tooling/templates/tailscale-control-proxy/xray-ts.init
+0644 /etc/xray-ts/config.json          repo:tooling/templates/tailscale-control-proxy/xray-ts.json
+0644 /etc/config/tailscale             repo:image/files/etc/config/tailscale
+
+# wrt-priority v2
+0755 /etc/init.d/wrt-priority2         repo:tooling/templates/wrt-priority-v2/wrt-priority2.init
+
+# tproxy-capture
+0755 /etc/init.d/wrt-capture           repo:tooling/templates/tproxy-capture/wrt-capture.init
+0755 /usr/local/sbin/wrt-capture       repo:tooling/templates/tproxy-capture/wrt-capture
+0644 /etc/wrt-capture-chains.nft       repo:tooling/templates/tproxy-capture/wrt-capture-chains.nft
+0644 /etc/wrt-capture-sets.nft         repo:tooling/templates/tproxy-capture/wrt-capture-sets.nft
+0755 /usr/local/sbin/load-ru-prefixes  repo:tooling/templates/tproxy-capture/load-ru-prefixes
+0644 /etc/sysctl.d/12-tproxy.conf      repo:tooling/templates/tproxy-capture/12-tproxy.sysctl.conf
+0644 /etc/ru-prefixes.txt              dl:ru-prefixes
+
+# ts-exit
+0755 /etc/init.d/wrt-ts-exit           repo:tooling/templates/ts-exit/wrt-ts-exit.init
+0755 /etc/hotplug.d/iface/95-wrt-ts-exit repo:tooling/templates/ts-exit/hotplug-iface-wrt-ts-exit
+
+# Management and data-plane SSH
+0755 /etc/init.d/reverse_ssh           repo:tooling/templates/reverse_ssh/reverse_ssh.init
+0755 /usr/local/sbin/reverse-ssh-backoff repo:tooling/templates/reverse_ssh/reverse-ssh-backoff
+0755 /etc/init.d/utri-socks            repo:tooling/templates/utri-socks/utri-socks.init
+
+# Hub endpoint push
+0755 /etc/init.d/wrt-dns-vpn-endpoint  repo:tooling/templates/dns-vpn-endpoint/service.init
+0755 /usr/local/sbin/wrt-dns-vpn-endpoint-refresh repo:tooling/templates/dns-vpn-endpoint/refresh
+0755 /usr/local/sbin/wrt-endpoint-push repo:tooling/templates/dns-vpn-endpoint/push
+0755 /usr/local/sbin/wrt-endpoint-nft-sync repo:tooling/templates/dns-vpn-endpoint/nft-sync
+
+# Fleet DNS (installed, disabled)
+0755 /etc/init.d/wrt-dns               repo:tooling/templates/wrt-dns/wrt-dns.init
+0644 /etc/wrt-dns.json                 repo:tooling/templates/wrt-dns/wrt-dns.json
+
+# Image-owned files (image/files)
+0755 /etc/uci-defaults/90-wrt-vpn-defaults repo:image/files/etc/uci-defaults/90-wrt-vpn-defaults
+0755 /etc/init.d/wrt-vpn-services      repo:image/files/etc/init.d/wrt-vpn-services
+0644 /etc/sysupgrade.conf              repo:image/files/etc/sysupgrade.conf
+0644 /etc/wrt-vpn/README               repo:image/files/etc/wrt-vpn/README
+0644 /usr/lib/wrt-vpn/setup-wifi.env   repo:image/setup-wifi.env

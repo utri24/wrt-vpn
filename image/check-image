@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Post-build checks of the release files produced by image/build-image.
+# Usage: image/check-image [--out DIR] [--work DIR]
+# Needs: tar, unsquashfs (squashfs-tools), qemu-mipsel-static (qemu-user-static).
+# Environment:
+#   PUBLIC_DENYLIST   multiline, one extended regex per line (the repository secret).
+#                     Only the file path and the pattern's index are ever printed.
+#   REQUIRE_DENYLIST=1  fail when PUBLIC_DENYLIST is empty (release builds)
+#   REQUIRE_MANIFEST=1  fail when packages/expected-manifest.txt has no entries
+set -uo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$here/.." && pwd)
+work="$here/build"
+out="$here/out"
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--out) out=$2; shift 2 ;;
+	--work) work=$2; shift 2 ;;
+	-h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 0 ;;
+	*) echo "check-image: unknown argument $1" >&2; exit 2 ;;
+	esac
+done
+out=$(cd "$out" && pwd)
+mkdir -p "$work"; work=$(cd "$work" && pwd)
+
+# shellcheck source=pins.env
+. "$here/pins.env"
+
+fails=0
+ok()   { printf 'ok    %s\n' "$*"; }
+warn() { printf 'WARN  %s\n' "$*"; }
+fail() { printf 'FAIL  %s\n' "$*"; fails=$((fails + 1)); }
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+fsize() { stat -c %s "$1"; }
+
+# ------------------------------------------------------- 1. sizes
+sysupgrade=$(ls "$out"/*"$OPENWRT_PROFILE"-squashfs-sysupgrade.bin 2>/dev/null | head -n 1)
+kernel1=$(ls "$out"/*"$OPENWRT_PROFILE"-squashfs-kernel1.bin 2>/dev/null | head -n 1)
+rootfs0=$(ls "$out"/*"$OPENWRT_PROFILE"-squashfs-rootfs0.bin 2>/dev/null | head -n 1)
+for f in "$sysupgrade" "$kernel1" "$rootfs0"; do [ -n "$f" ] && [ -f "$f" ] || { fail "release image files missing in $out"; exit 1; }; done
+ksz=$(fsize "$kernel1"); ssz=$(fsize "$sysupgrade"); rsz=$(fsize "$rootfs0")
+[ "$ksz" -le "$KERNEL_MAX_BYTES" ] && ok "kernel1.bin $ksz B <= $KERNEL_MAX_BYTES" || fail "kernel1.bin $ksz B exceeds $KERNEL_MAX_BYTES"
+[ "$ssz" -le "$IMAGE_MAX_BYTES" ] && ok "sysupgrade.bin $ssz B <= $IMAGE_MAX_BYTES" || fail "sysupgrade.bin $ssz B exceeds $IMAGE_MAX_BYTES"
+[ "$rsz" -le "$IMAGE_MAX_BYTES" ] && ok "rootfs0.bin $rsz B <= $IMAGE_MAX_BYTES" || fail "rootfs0.bin $rsz B exceeds $IMAGE_MAX_BYTES"
+
+# --------------------------------------------- unpack the rootfs
+root="$work/rootfs"
+sys="$work/sysupgrade"
+rm -rf "$root" "$sys"; mkdir -p "$sys"
+tar -xf "$sysupgrade" -C "$sys" || { fail "cannot unpack sysupgrade.bin"; exit 1; }
+sqfs=$(find "$sys" -type f -name root | head -n 1)
+[ -n "$sqfs" ] || { fail "no root member in sysupgrade.bin"; exit 1; }
+# Device nodes cannot be created without root; everything else is extracted.
+unsquashfs -q -no-xattrs -d "$root" "$sqfs" >/dev/null 2>&1
+[ -f "$root/etc/openwrt_release" ] || { fail "rootfs did not unpack"; exit 1; }
+ok "rootfs unpacked (root squashfs $(fsize "$sqfs") B)"
+
+# ----------------------------------------- 2. overlay.list contract
+ctl_sha=$(sed -n 's/.*"controller_sha256": *"\([0-9a-f]*\)".*/\1/p' "$out/build-info.json")
+image_version=$(sed -n 's/.*"image_version": *"\([^"]*\)".*/\1/p' "$out/build-info.json")
+expect_sha() { # <source> -> expected sha256 or empty
+	case "$1" in
+	dl:xray) printf '%s' "$XRAY_BIN_SHA256" ;;
+	dl:ru-prefixes) printf '%s' "$RU_PREFIXES_SHA256" ;;
+	dl:tailscale) sed -n 's/.*"tailscale_sha256": *"\([0-9a-f]*\)".*/\1/p' "$out/build-info.json" ;;
+	dl:tailscaled) sed -n 's/.*"tailscaled_sha256": *"\([0-9a-f]*\)".*/\1/p' "$out/build-info.json" ;;
+	build:*) printf '%s' "$ctl_sha" ;;
+	repo:*) sha "$repo/${1#repo:}" ;;
+	esac
+}
+init_dests=""
+overlay_files=""
+n=0; bad=0
+while read -r mode dest src extra; do
+	case "$mode" in ''|'#'*) continue ;; esac
+	n=$((n + 1))
+	f="$root$dest"
+	if [ ! -f "$f" ]; then fail "overlay: $dest missing"; bad=1; continue; fi
+	got=$(stat -c %a "$f"); want=${mode#0}
+	[ "$got" = "$want" ] || { fail "overlay: $dest mode $got, want $want"; bad=1; }
+	want_sha=$(expect_sha "$src")
+	[ -n "$want_sha" ] && [ "$(sha "$f")" = "$want_sha" ] || { fail "overlay: $dest differs from its source $src"; bad=1; }
+	overlay_files="$overlay_files $dest"
+	case "$dest" in /etc/init.d/*) init_dests="$init_dests ${dest##*/}" ;; esac
+done < "$here/overlay.list"
+[ "$bad" = 0 ] && ok "all $n overlay.list destinations present with mode and content"
+[ -f "$root/usr/lib/wrt-vpn/build-info" ] && ok "build-info present" || fail "build-info missing"
+
+# installed packages (names and versions) from the apk database
+apkdb="$root/lib/apk/db/installed"
+[ -f "$apkdb" ] || { fail "no apk database in the rootfs"; exit 1; }
+awk 'BEGIN{RS=""; FS="\n"} { n=""; v=""; for(i=1;i<=NF;i++){ if($i ~ /^P:/) n=substr($i,3); else if($i ~ /^V:/) v=substr($i,3) } if(n!="") print n "=" v }' "$apkdb" | LC_ALL=C sort -u > "$work/installed.txt"
+awk 'BEGIN{RS=""; FS="\n"} { for(i=1;i<=NF;i++){ if($i ~ /^P:/) print substr($i,3); else if($i ~ /^p:/){ m=split(substr($i,3), a, " "); for(j=1;j<=m;j++){ sub(/[=<>~].*/, "", a[j]); print a[j] } } } }' "$apkdb" | LC_ALL=C sort -u > "$work/installed-names.txt"
+
+if diff -q "$work/installed.txt" "$out/manifest.txt" >/dev/null; then
+	ok "rootfs package set equals the release manifest ($(wc -l < "$work/installed.txt") packages)"
+else
+	fail "rootfs package set differs from manifest.txt"; diff "$work/installed.txt" "$out/manifest.txt" | head -20
+fi
+expected="$here/packages/expected-manifest.txt"
+if grep -qvE '^[[:space:]]*(#|$)' "$expected"; then
+	grep -vE '^[[:space:]]*(#|$)' "$expected" | LC_ALL=C sort -u > "$work/expected.sorted"
+	if diff -q "$work/expected.sorted" "$work/installed.txt" >/dev/null; then ok "installed set equals expected-manifest.txt"
+	else fail "installed set differs from expected-manifest.txt"; diff "$work/expected.sorted" "$work/installed.txt" | head -40; fi
+elif [ "${REQUIRE_MANIFEST:-0}" = 1 ]; then fail "expected-manifest.txt has no entries"
+else warn "expected-manifest.txt has no entries; installed set not enforced (fill it with build-image --update-manifest)"; fi
+
+list_pkgs() { sed 's/#.*//' "$1" | tr -s ' \t' '\n' | grep -v '^$' | LC_ALL=C sort -u; }
+missing=$(list_pkgs "$here/packages/base.txt" | LC_ALL=C comm -23 - "$work/installed-names.txt")
+[ -z "$missing" ] && ok "every base.txt package is installed" || fail "base.txt packages not installed: $(echo $missing)"
+list_pkgs "$here/packages/base.txt" > "$work/base.sorted"
+awk -F'\t' '!/^#/ && NF {print $1}' "$here/packages/removed.txt" | LC_ALL=C sort -u > "$work/removed.sorted"
+unaccounted=$(list_pkgs "$here/packages/baseline-lab2.txt" | LC_ALL=C comm -23 - <(LC_ALL=C sort -u "$work/base.sorted" "$work/removed.sorted"))
+[ -z "$unaccounted" ] && ok "every lab2 baseline package is in base.txt or removed.txt" || fail "baseline packages in neither base.txt nor removed.txt: $(echo $unaccounted)"
+# nothing listed as removed may be installed
+reinstalled=$(LC_ALL=C comm -12 "$work/removed.sorted" "$work/installed-names.txt")
+[ -z "$reinstalled" ] && ok "no removed.txt package is installed" || fail "removed.txt packages installed: $(echo $reinstalled)"
+
+# ------------------------------------------ 3. no startup links of ours
+badlinks=""
+sawowner=0
+for l in "$root"/etc/rc.d/[SK][0-9]*; do
+	[ -e "$l" ] || [ -L "$l" ] || continue
+	b=${l##*/}; name=${b#[SK][0-9][0-9]}
+	if [ "$name" = wrt-vpn-services ]; then [ "${b:0:1}" = S ] && sawowner=1; continue; fi
+	for ours in xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns mwan3 https-dns-proxy $init_dests; do
+		[ "$name" = "$ours" ] && badlinks="$badlinks $b"
+	done
+done
+[ -z "$badlinks" ] && ok "no startup link for fleet services in /etc/rc.d" || fail "startup links present:$badlinks"
+[ "$sawowner" = 1 ] && ok "wrt-vpn-services has its start link" || fail "wrt-vpn-services is not enabled"
+
+# ---------------------------------------------------- 4. secrets scan
+scan_hits() { # <label> <regex> : text files of the rootfs only (binaries carry such strings as constants)
+	local hits
+	hits=$(grep -rIlE -e "$2" -- "$root" 2>/dev/null | sed "s|^$root||")
+	if [ -n "$hits" ]; then
+		for h in $hits; do fail "$1 in $h"; done
+	else
+		ok "no $1 in text files of the rootfs"
+	fi
+}
+scan_hits "private key" '-----BEGIN [A-Z ]*PRIVATE KEY'
+scan_hits "UUID" '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+scan_hits "Tailscale auth key" 'tsk[e]y-'
+# Password-like values: none in the shipped UCI configs; root has no password hash.
+# Stock package configs reference key files (/etc/...) and shadow entries ($p$...); any
+# other value is a password-like literal.
+pw=$(grep -rIhE "^[[:space:]]*option[[:space:]]+(password|passwd|key|psk|secret|token|authkey|auth_key)[[:space:]]" "$root/etc/config" 2>/dev/null |
+	grep -vE "[[:space:]]['\"]?(/|\\\$p\\\$)" | sed 's/^[[:space:]]*//' | cut -d' ' -f1-2)
+[ -z "$pw" ] && ok "no password-like value in /etc/config" || fail "password-like option in /etc/config: $pw"
+rootpw=$(awk -F: '$1=="root"{print $2}' "$root/etc/shadow" 2>/dev/null)
+case "$rootpw" in ''|'*'|'!'*|'x') ok "root has no password hash in the image" ;; *) fail "root password hash present in /etc/shadow" ;; esac
+# The setup Wi-Fi key may appear only in setup-wifi.env, the one place it is shipped.
+# shellcheck source=setup-wifi.env
+. "$here/setup-wifi.env"
+keyhits=$(grep -rIlF -e "$SETUP_WIFI_KEY" -- "$root" 2>/dev/null | sed "s|^$root||")
+[ "$keyhits" = "/usr/lib/wrt-vpn/setup-wifi.env" ] && ok "setup Wi-Fi key only in setup-wifi.env" || fail "setup Wi-Fi key found in unexpected files: $(echo $keyhits)"
+# Documentation-range addresses mark scrubbed infrastructure; in shipped code they
+# would be a leftover used as logic. Third-party binaries are not scanned.
+docre='(192\.0\.2|198\.51\.100|203\.0\.113)\.[0-9]'
+docbad=""
+for d in $overlay_files; do
+	case "$d" in /usr/bin/xray|/usr/sbin/tailscale|/usr/sbin/tailscaled) continue ;; esac
+	grep -qaE "$docre" "$root$d" && docbad="$docbad $d"
+done
+[ -z "$docbad" ] && ok "no documentation-range addresses in shipped files" || fail "documentation-range address in:$docbad"
+
+# Infrastructure denylist (repository secret). Report only path + pattern index.
+if [ -n "${PUBLIC_DENYLIST:-}" ]; then
+	i=0; hit=0
+	while IFS= read -r pat; do
+		case "$pat" in ''|'#'*) continue ;; esac
+		i=$((i + 1))
+		files=$(grep -rlaiE -e "$pat" -- "$root" "$out/manifest.txt" "$out/build-info.json" 2>/dev/null); rc=$?
+		if [ "$rc" -ge 2 ] && [ -z "$files" ]; then fail "denylist pattern #$i is not a valid regex or could not be applied"; hit=1; continue; fi
+		for f in $files; do fail "denylist pattern #$i matches ${f#"$root"}"; hit=1; done
+	done <<< "$PUBLIC_DENYLIST"
+	[ "$hit" = 0 ] && ok "denylist: $i patterns, no match"
+elif [ "${REQUIRE_DENYLIST:-0}" = 1 ]; then
+	fail "PUBLIC_DENYLIST is not set; a release build needs it"
+else
+	warn "PUBLIC_DENYLIST not set (no secrets available, e.g. a fork or pull request); infrastructure denylist skipped, generic checks only"
+fi
+
+# --------------------------------------------- 5. smoke test under qemu
+qemu=$(command -v qemu-mipsel-static || command -v qemu-mipsel || true)
+if [ -z "$qemu" ]; then
+	fail "qemu-mipsel-static not found"
+else
+	smoke() { # <label> <expected substring> <bin> [args]
+		local label=$1 want=$2 outp rc; shift 2
+		outp=$(timeout 60 "$qemu" -cpu 24Kc "$@" 2>&1); rc=$?
+		if [ "$rc" -eq 0 ] && printf '%s' "$outp" | grep -qF -- "$want"; then ok "$label runs under qemu 24Kc: $(printf '%s' "$outp" | head -n 1)"
+		else fail "$label failed under qemu 24Kc (exit $rc): $(printf '%s' "$outp" | head -n 2)"; fi
+	}
+	smoke xray "$XRAY_VERSION" "$root/usr/bin/xray" version
+	smoke tailscale "$TAILSCALE_VERSION" "$root/usr/sbin/tailscale" version
+	smoke tailscaled "$TAILSCALE_VERSION" "$root/usr/sbin/tailscaled" --version
+	smoke wrt-priority2 "$image_version" "$root/usr/bin/wrt-priority2" version
+fi
+
+echo
+if [ "$fails" -eq 0 ]; then echo "check-image: all checks passed"; else echo "check-image: $fails check(s) FAILED"; exit 1; fi

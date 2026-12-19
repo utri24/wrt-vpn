@@ -1,0 +1,17 @@
+# Packages deliberately left out of the image: name, then the reason after a tab.
+# Every package of baseline-lab2.txt is in base.txt or here. https-dns-proxy is KEPT
+# (fleet DNS) but its startup link is suppressed at build time.
+autossh	replaced by ssh -R / ssh -D under procd (reverse_ssh, utri-socks)
+tailscale	the official static tailscale/tailscaled binaries are installed instead of the feed package
+collectd-mod-cpu	RAM; statistics are not used by the fleet
+collectd-mod-interface	RAM; statistics are not used by the fleet
+collectd-mod-iwinfo	RAM; statistics are not used by the fleet
+collectd-mod-load	RAM; statistics are not used by the fleet
+collectd-mod-memory	RAM; statistics are not used by the fleet
+collectd-mod-ping	RAM; statistics are not used by the fleet
+collectd-mod-rrdtool	RAM; statistics are not used by the fleet
+luci-app-statistics	RAM; statistics are not used by the fleet
+xray-core	the official Xray binary is installed instead (feed package would replace it)
+owut	pointless with custom images
+attendedsysupgrade-common	pointless with custom images
+luci-app-attendedsysupgrade	pointless with custom images

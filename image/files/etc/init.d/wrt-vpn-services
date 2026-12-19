@@ -1,0 +1,50 @@
+#!/bin/sh /etc/rc.common
+# Single owner of fleet service enablement (image/files, not uci-defaults).
+# Reads /etc/wrt-vpn/enabled-services, written by the per-router bundle and kept by
+# sysupgrade. Absent file: does nothing, so the bare image starts no VPN, relay or
+# Tailscale service. For each listed service that is not enabled yet it runs
+# `enable` and, when it is not running, `start`, in ascending START order. This
+# covers the first boot after a flash, whose rc loop was built before any startup
+# link could exist; on later boots the links exist and the rc loop starts them.
+
+START=99
+STOP=1
+
+LIST=/etc/wrt-vpn/enabled-services
+INITD=/etc/init.d
+SELF=wrt-vpn-services
+
+_log() { logger -t "$SELF" "$*"; }
+
+# Prints "<START> <name>" for every valid, installed service in the list.
+_wanted() {
+    [ -r "$LIST" ] || return 0
+    while read -r name rest; do
+        case "$name" in ''|'#'*) continue ;; esac
+        case "$name" in *[!A-Za-z0-9_.-]*) _log "ignoring invalid name in $LIST"; continue ;; esac
+        [ "$name" = "$SELF" ] && continue
+        [ -x "$INITD/$name" ] || { _log "$name: no init script, skipped"; continue; }
+        s=$(sed -n 's/^START=\([0-9][0-9]*\).*/\1/p' "$INITD/$name" | head -n 1)
+        printf '%s %s\n' "${s:-50}" "$name"
+    done < "$LIST"
+}
+
+start() {
+    [ -r "$LIST" ] || return 0
+    _wanted | sort -n -k1,1 -k2,2 | while read -r _ name; do
+        "$INITD/$name" enabled && continue
+        "$INITD/$name" enable || _log "$name: enable failed"
+        if ! "$INITD/$name" running >/dev/null 2>&1; then
+            "$INITD/$name" start || _log "$name: start failed"
+        fi
+        # dnsmasq started before wrt-dns (START=18 < dnsmasq 19) prepared its
+        # upstream servers file; restart it once so it reads that file.
+        if [ "$name" = wrt-dns ] && [ -x "$INITD/dnsmasq" ]; then
+            "$INITD/dnsmasq" restart || _log "dnsmasq restart failed"
+        fi
+        _log "$name: enabled"
+    done
+    return 0
+}
+
+stop() { return 0; }

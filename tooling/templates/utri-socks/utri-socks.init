@@ -3,8 +3,8 @@
 # Per-router values come from /etc/utri-socks.conf (shell-sourced):
 #   UTRI_ROUTER_ID=lab1     account is <id>-socks
 #   UTRI_PORT=8080          the relay sshd port; 22 (default) adds no -p flag
-#   UTRI_HOST=203.0.113.10 required: the relay address; no default, the service
-#                           refuses to start without it
+#   UTRI_HOST=<relay IPv4> required: no default, the service refuses to start
+#                           without it
 #   UTRI_SOCKS_BIND=127.0.0.1:1088 optional
 
 USE_PROCD=1

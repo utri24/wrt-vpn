@@ -1,0 +1,154 @@
+#!/bin/sh
+# First-boot defaults of the generic wrt-vpn image. OpenWrt runs every uci-defaults
+# script on the first boot of each new image, also after a sysupgrade that restored
+# configuration, so each part guards exactly what it changes.
+#   A. image invariants (idempotent, also on an upgraded router)
+#   B. setup Wi-Fi, only while the wireless config is OpenWrt's generated default
+# Service enablement is not here: see /etc/init.d/wrt-vpn-services.
+
+. /lib/functions.sh
+
+SETUP_ENV=/usr/lib/wrt-vpn/setup-wifi.env
+_log() { logger -t wrt-vpn-defaults "$*"; }
+
+# ---------------------------------------------------------------- A: invariants
+
+# Dropbear: key-only on every interface, no Interface restriction.
+_dropbear_section() {
+	local s="$1" v
+	v=$(uci -q get "dropbear.$s.PasswordAuth"); [ "$v" = off ] || uci set "dropbear.$s.PasswordAuth=off"
+	v=$(uci -q get "dropbear.$s.RootPasswordAuth"); [ "$v" = off ] || uci set "dropbear.$s.RootPasswordAuth=off"
+	uci -q get "dropbear.$s.Interface" >/dev/null && uci delete "dropbear.$s.Interface"
+	return 0
+}
+config_load dropbear
+config_foreach _dropbear_section dropbear
+uci -q changes dropbear | grep -q . && uci commit dropbear
+
+# System timezone (fleet-wide rule).
+if [ "$(uci -q get system.@system[0].timezone)" != "MSK-3" ] ||
+	[ "$(uci -q get system.@system[0].zonename)" != "Europe/Moscow" ]; then
+	uci set system.@system[0].timezone='MSK-3'
+	uci set system.@system[0].zonename='Europe/Moscow'
+	uci commit system
+fi
+
+# WAN SSH. The guard is the effective rule, not a name: an enabled firewall rule
+# that accepts tcp dport 22 from zone wan with no source, family or destination
+# restriction. Otherwise Allow-SSH-WAN is (re)created.
+_ssh_rule_ok() {
+	local s="$1" enabled src dest target dport proto src_ip src_mac family
+	config_get_bool enabled "$s" enabled 1
+	[ "$enabled" -eq 1 ] || return 0
+	config_get src "$s" src
+	config_get dest "$s" dest
+	config_get target "$s" target
+	config_get dport "$s" dest_port
+	config_get proto "$s" proto
+	config_get src_ip "$s" src_ip
+	config_get src_mac "$s" src_mac
+	config_get family "$s" family
+	[ "$src" = wan ] && [ -z "$dest" ] && [ "$target" = ACCEPT ] && [ "$dport" = 22 ] || return 0
+	[ -z "$src_ip" ] && [ -z "$src_mac" ] || return 0
+	case "$family" in ''|any) ;; *) return 0 ;; esac
+	case " $proto " in *" tcp "*|*" tcpudp "*|*" all "*) ;; *) return 0 ;; esac
+	SSH_RULE_OK=1
+}
+_ssh_rule_drop() {
+	local s="$1" name
+	config_get name "$s" name
+	[ "$name" = Allow-SSH-WAN ] && uci delete "firewall.$s"
+	return 0
+}
+SSH_RULE_OK=0
+config_load firewall
+config_foreach _ssh_rule_ok rule
+if [ "$SSH_RULE_OK" != 1 ]; then
+	config_load firewall
+	config_foreach _ssh_rule_drop rule
+	r=$(uci add firewall rule)
+	uci set "firewall.$r.name=Allow-SSH-WAN"
+	uci set "firewall.$r.src=wan"
+	uci set "firewall.$r.proto=tcp"
+	uci set "firewall.$r.dest_port=22"
+	uci set "firewall.$r.target=ACCEPT"
+	uci commit firewall
+fi
+
+# ------------------------------------------------------------ B: setup Wi-Fi
+
+# The wireless config counts as "not configured" only when every section matches
+# what OpenWrt generates (wifi config): radios disabled with no country, and
+# exactly one interface per radio named default_<radio>, SSID OpenWrt, no
+# encryption, no key, on lan. Any other option or value, or any extra section,
+# means it was edited or restored: leave it alone.
+_wifi_is_default() {
+	local opts
+	[ -f /etc/config/wireless ] || return 1
+	# Sections: names and types.
+	opts=$(uci -q show wireless) || return 1
+	[ -n "$opts" ] || return 1
+	printf '%s\n' "$opts" | awk '
+		BEGIN { q = sprintf("%c", 39) }
+		{
+			i = index($0, "="); if (!i) next
+			k = substr($0, 1, i - 1); v = substr($0, i + 1)
+			if (substr(v, 1, 1) == q) v = substr(v, 2)
+			if (substr(v, length(v), 1) == q) v = substr(v, 1, length(v) - 1)
+			n = split(k, p, ".")
+			if (n == 2) { type[p[2]] = v; next }       # wireless.<name>=<type>
+			if (n != 3) { bad = 1; next }
+			val[p[2], p[3]] = v; opt[p[2], p[3]] = 1
+		}
+		END {
+			radios = 0
+			for (key in opt) {
+				split(key, kk, SUBSEP)
+				t = type[kk[1]]
+				if (t == "wifi-device" && kk[2] !~ /^(type|path|macaddr|band|channel|htmode|cell_density|cellular_density|disabled|noscan)$/) bad = 1
+				if (t == "wifi-iface" && kk[2] !~ /^(device|network|mode|ssid|encryption)$/) bad = 1
+			}
+			for (s in type) {
+				if (type[s] == "wifi-device") {
+					radios++
+					if (val[s, "disabled"] != "1" || ((s, "country") in opt)) bad = 1
+				} else if (type[s] == "wifi-iface") {
+					d = val[s, "device"]
+					if (s != "default_" d || type[d] != "wifi-device") bad = 1
+					if (val[s, "ssid"] != "OpenWrt" || val[s, "encryption"] != "none") bad = 1
+					if (val[s, "mode"] != "ap" || val[s, "network"] != "lan") bad = 1
+				} else bad = 1
+			}
+			exit (bad || radios == 0) ? 1 : 0
+		}'
+}
+
+_wifi_radio() {
+	local r="$1"
+	uci set "wireless.$r.disabled=0"
+	uci set "wireless.$r.country=RU"
+}
+_wifi_iface() {
+	uci set "wireless.$1.ssid=$SETUP_WIFI_SSID"
+	uci set "wireless.$1.key=$SETUP_WIFI_KEY"
+	uci set "wireless.$1.encryption=psk2"
+	uci set "wireless.$1.network=lan"
+	uci set "wireless.$1.mode=ap"
+}
+
+# The generated default may not exist yet at this point of the first boot.
+if [ ! -s /etc/config/wireless ] && command -v wifi >/dev/null 2>&1; then
+	wifi config >/dev/null 2>&1
+fi
+if _wifi_is_default && [ -r "$SETUP_ENV" ]; then
+	. "$SETUP_ENV"
+	if [ -n "$SETUP_WIFI_SSID" ] && [ -n "$SETUP_WIFI_KEY" ]; then
+		config_load wireless
+		config_foreach _wifi_radio wifi-device
+		config_foreach _wifi_iface wifi-iface
+		uci commit wireless
+		_log "setup Wi-Fi applied to the default wireless configuration"
+	fi
+fi
+
+exit 0
