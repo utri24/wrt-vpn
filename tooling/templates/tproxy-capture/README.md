@@ -8,11 +8,14 @@ stack's VPN controller (issue #17).
 | --- | --- | --- |
 | `wrt-capture` | `/usr/local/sbin/wrt-capture` | no |
 | `wrt-capture.init` | `/etc/init.d/wrt-capture` | no |
-| `wrt-capture-sets.nft` | `/etc/wrt-capture-sets.nft` | no |
+| `wrt-capture-sets.nft` | `/etc/wrt-capture-sets.nft` | no (no address literals) |
 | `wrt-capture-chains.nft` | `/etc/wrt-capture-chains.nft` | no |
 | `load-ru-prefixes` | `/usr/local/sbin/load-ru-prefixes` | no |
 | `12-tproxy.sysctl.conf` | `/etc/sysctl.d/12-tproxy.conf` | no |
 | `routers/<id>.conf` | `/etc/wrt-capture.conf` | yes: health inbound, excluded sources |
+
+## Relay exemption set (`management_v4`)
+LAN packets to the SSH relay are never captured. The set has no elements in `wrt-capture-sets.nft`; `up` fills it from the single configuration source `/etc/config/reverse_ssh`: the `host` (IPv4 literal) of every enabled section with `option route 'wan'`. Tailnet relays (`route tailscale`) need no entry (100.64.0.0/10 is in `lan_exclude_v4`). An empty result is logged and not an error. Changes take effect at the next `up` (service restart).
 
 ## Behaviour
 - Starts in `ALL_DIRECT`. Three healthy checks (curl through `HEALTH_PROXY`, 1 s apart while building, then every `INTERVAL`=120 s; after a failed check while capture is up it re-checks every `CONFIRM_INTERVAL`=10 s, so fail-open still happens about 2 minutes after the VPN dies; while ALL_DIRECT it retries every `RECOVER_INTERVAL`=30 s so recovery is quick) bring capture up; three failures take it down. Capture failing open means users lose unblocking, never connectivity.

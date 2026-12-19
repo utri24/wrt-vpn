@@ -3,7 +3,8 @@
 # Per-router values come from /etc/utri-socks.conf (shell-sourced):
 #   UTRI_ROUTER_ID=lab1     account is <id>-socks
 #   UTRI_PORT=8080          the relay sshd port; 22 (default) adds no -p flag
-#   UTRI_HOST=203.0.113.10 optional
+#   UTRI_HOST=203.0.113.10 required: the relay address; no default, the service
+#                           refuses to start without it
 #   UTRI_SOCKS_BIND=127.0.0.1:1088 optional
 
 USE_PROCD=1
@@ -13,11 +14,15 @@ STOP=1
 start_service() {
     UTRI_ROUTER_ID=
     UTRI_PORT=22
-    UTRI_HOST=203.0.113.10
+    UTRI_HOST=
     UTRI_SOCKS_BIND=127.0.0.1:1088
     [ -r /etc/utri-socks.conf ] && . /etc/utri-socks.conf
     if [ -z "$UTRI_ROUTER_ID" ]; then
         logger -t utri-socks "UTRI_ROUTER_ID is not set in /etc/utri-socks.conf"
+        return 1
+    fi
+    if [ -z "$UTRI_HOST" ]; then
+        logger -t utri-socks "UTRI_HOST is not set in /etc/utri-socks.conf"
         return 1
     fi
     port_args=

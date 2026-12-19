@@ -1,15 +1,24 @@
-config relay 'arm'
+# /etc/config/reverse_ssh (example; addresses are documentation addresses).
+# `route` is required in new configs:
+#   wan        direct ssh -R over the WAN default route to the relay's public sshd
+#              (host key pinned in /etc/ssh/utri-control/known_hosts)
+#   tailscale  ssh bound to tailscale0 to a tailnet address (bind_interface must be tailscale0)
+# A section without `route` is a tailscale section only when bind_interface is
+# tailscale0; otherwise it is skipped (never started over the WAN implicitly).
+
+config relay 'wan-relay'
     option enabled '1'
-    option host '100.64.0.21'
+    option route 'wan'
+    option host '203.0.113.10'
     option remote_user 'owrt'
     option remote_port '2405'
     option local_host '127.0.0.1'
     option local_port '22'
-    option bind_interface 'tailscale0'
     option key '/root/.ssh/id_rsa'
 
-config relay 'utri'
+config relay 'ts-relay'
     option enabled '1'
+    option route 'tailscale'
     option host '100.64.0.22'
     option remote_user 'owrt'
     option remote_port '2405'
