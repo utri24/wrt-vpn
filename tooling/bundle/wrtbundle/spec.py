@@ -238,7 +238,11 @@ def check_semantics(spec):
         raise BundleError("spec is invalid:\n" + "\n".join("  " + e for e in errs))
     services(spec)  # derived list against the dependency table (B6)
     if "hub" in spec:
-        path_order(spec)  # raises when paths.order names a path the sections cannot provide
+        # raises when paths.order names a path the sections cannot provide
+        if "ts-nano" in path_order(spec) and "ts_nano_encryption_file" not in spec["hub"]:
+            # Xray 26.11 refuses a VLESS outbound without TLS or encryption toward 100.64.0.0/10
+            raise BundleError("spec is invalid:\n  hub.ts_nano_encryption_file: required when the ts-nano path is used "
+                              "(Xray refuses an unencrypted VLESS outbound to a tailnet address)")
 
 
 def available_tags(spec):

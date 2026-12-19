@@ -63,7 +63,9 @@ Xray outbounds are rendered in the flat format of Xray 26.x (`settings.address`,
 pinned Xray 26.11.9 (sha256 checked) for this. Xray 26.11.9 refuses a VLESS outbound without TLS or
 encryption unless the address is a private IP or a domain, and the tailnet range `100.64.0.0/10`
 is not private to it: `ts-nano` therefore needs `hub.ts_nano_encryption_file` (the ML-KEM client
-string) in any config that is meant to start. The golden spec carries a fake one.
+string) in any config that is meant to start: the builder refuses a spec whose `ts-nano` path is
+used (tailscale configured, `ts-nano` in the path order) without it, naming `hub.ts_nano_encryption_file`.
+The golden spec carries a fake one.
 
 Generated whole (not patched): `network`, `dhcp`, `system`, `dropbear`, `firewall` (OpenWrt
 default plus the `tailscale` zone (device `tailscale0`, input/output/forward ACCEPT, so SSH over the tailnet works); not the image's `wrt_vpn_wan_ssh` rule), `reverse_ssh`,

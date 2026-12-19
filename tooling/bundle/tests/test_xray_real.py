@@ -15,6 +15,8 @@ import os
 import subprocess
 import unittest
 
+from wrtbundle import BundleError
+
 XRAY = os.environ.get("WRT_XRAY_BIN", "")
 
 # flat settings keys per outbound protocol, from Xray 26.11.9 infra/conf:
@@ -67,6 +69,22 @@ class FlatFormat(support.Workdir):
         by_tag = {o["tag"]: o for o in cfg["outbounds"]}
         self.assertNotIn("settings", by_tag["ts-exit"])  # freedom: sockopt only
         self.assertNotIn("settings", by_tag["blocked"])  # blackhole
+
+
+class TsNanoEncryption(support.Workdir):
+    def test_ts_nano_without_encryption_is_an_error(self):
+        spec = mutated(support.golden_spec(), ("hub.ts_nano_encryption_file", DELETE))
+        with self.assertRaises(BundleError) as cm:
+            self.build(spec)
+        self.assertIn("hub.ts_nano_encryption_file: required", str(cm.exception))
+
+    def test_without_the_ts_nano_path_no_encryption_is_needed(self):
+        spec = mutated(support.golden_spec(), ("hub.ts_nano_encryption_file", DELETE),
+                       ("paths", {"order": ["ts-exit", "proxy-welcome", "utri-ssh"]}))
+        self.build(spec)
+
+    def test_with_encryption_it_builds(self):
+        self.build(support.golden_spec())
 
 
 @unittest.skipUnless(XRAY and os.access(XRAY, os.X_OK), "WRT_XRAY_BIN not set")
