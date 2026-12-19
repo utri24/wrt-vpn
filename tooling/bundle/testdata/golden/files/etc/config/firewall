@@ -14,6 +14,9 @@ config zone
 config zone
 	option name 'wan'
 	list network 'wan'
+	list network 'modem'
+	list network 'wwan'
+	list network 'wwan5'
 	option input 'REJECT'
 	option output 'ACCEPT'
 	option forward 'REJECT'
@@ -138,3 +141,22 @@ config include 'wrt_endpoint_nft'
 	option type 'script'
 	option path '/usr/local/sbin/wrt-endpoint-nft-sync'
 	option fw4_compatible '1'
+
+config rule
+	option name 'mgmt-web-from-tailnet'
+	option src 'tailscale'
+	option src_ip '100.64.0.0/24'
+	option proto 'tcp'
+	option dest_port '8080'
+	option target 'ACCEPT'
+	option family 'ipv4'
+
+config rule
+	option name 'block-cam-dns'
+	option src 'lan'
+	option src_ip '192.168.77.181'
+	option dest_ip '9.9.9.9'
+	option proto 'tcp udp'
+	option dest_port '53'
+	option target 'DROP'
+	option family 'ipv4'

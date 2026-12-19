@@ -12,7 +12,7 @@ import os
 import re
 
 from . import BundleError, paths
-from .spec import Secrets, path_order, services
+from .spec import Secrets, path_order, services, sta_entries, sta_network
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(os.path.dirname(HERE), "templates")
@@ -133,6 +133,9 @@ def render_network(spec, sec):
         if "metric" in modem:
             body += opt("metric", modem["metric"])
         modem_block = section("interface", "modem", body)
+    for _band, _i, sta in sta_entries(spec):
+        modem_block += section("interface", sta_network(sta),
+                               opt("proto", "dhcp") + opt("metric", sta.get("metric", 300)))
     routes = ""
     for i, r in enumerate(lan.get("routes", [])):
         routes += section("route", "lan_route%d" % i,
@@ -162,6 +165,17 @@ def render_dhcp(spec):
         "DHCP_LEASETIME": d.get("leasetime", "12h"), "HOSTS_BLOCK": hosts}))
 
 
+def wifi_iface(name, dev, network, mode, w, field, sec):
+    enc = w.get("encryption", "psk2")
+    body = (opt("device", dev) + opt("network", network) + opt("mode", mode) + opt("ssid", w["ssid"]) +
+            opt("encryption", enc))
+    if enc != "none":
+        body += opt("key", sec.read(field + ".key_file", w["key_file"], "wifikey"))
+    if w.get("disabled"):
+        body += opt("disabled", "1")
+    return section("wifi-iface", name, body)
+
+
 def render_wireless(spec, sec):
     out = ""
     defaults = {"2g": ("radio0", "HT20", "1"), "5g": ("radio1", "VHT80", "36")}
@@ -169,20 +183,19 @@ def render_wireless(spec, sec):
         if band not in spec["wifi"]:
             continue
         w = spec["wifi"][band]
+        if "ssid" not in w and not w.get("sta"):
+            continue  # neither an access point nor a client: the band is omitted
         dev, htmode, chan = defaults[band]
         dev = w.get("device", dev)
         body = (opt("type", "mac80211") + opt("path", w["path"]) + opt("band", band) +
                 opt("channel", w.get("channel", chan)) + opt("htmode", w.get("htmode", htmode)) +
                 opt("country", w.get("country", "RU")))
         out += section("wifi-device", dev, body)
-        enc = w.get("encryption", "psk2")
-        body = (opt("device", dev) + opt("network", "lan") + opt("mode", "ap") + opt("ssid", w["ssid"]) +
-                opt("encryption", enc))
-        if enc != "none":
-            body += opt("key", sec.read("wifi.%s.key_file" % band, w["key_file"], "wifikey"))
-        if w.get("disabled"):
-            body += opt("disabled", "1")
-        out += section("wifi-iface", "wifi_" + band, body)
+        if "ssid" in w:
+            out += wifi_iface("wifi_" + band, dev, "lan", "ap", w, "wifi.%s" % band, sec)
+        for i, sta in enumerate(w.get("sta", [])):
+            out += wifi_iface("wifi_%s_sta%d" % (band, i), dev, sta_network(sta), "sta", sta,
+                              "wifi.%s.sta[%d]" % (band, i), sec)
     return tidy(tpl(("uci", "wireless"), {"WIFI_BLOCKS": out}))
 
 
@@ -206,6 +219,8 @@ def render_firewall(spec, svc):
     nets = lst("network", "wan")
     if "modem" in spec:
         nets += lst("network", "modem")
+    for _band, _i, sta in sta_entries(spec):
+        nets += lst("network", sta_network(sta))
     extra = ""
     ts = spec.get("tailscale")
     if ts:
@@ -220,6 +235,16 @@ def render_firewall(spec, svc):
         if ts.get("force_derp"):
             extra += section("include", "wrt_endpoint_nft", opt("type", "script") +
                              opt("path", "/usr/local/sbin/wrt-endpoint-nft-sync") + opt("fw4_compatible", "1"))
+    for r in spec.get("firewall_rules", []):
+        body = opt("name", r["name"]) + opt("src", r["src"])
+        for k in ("src_ip", "dest_ip"):
+            if k in r:
+                body += opt(k, r[k])
+        body += opt("proto", r["proto"])
+        if "dest_port" in r:
+            body += opt("dest_port", r["dest_port"])
+        body += opt("target", r["target"]) + opt("family", r.get("family", "ipv4"))
+        extra += section("rule", None, body)
     return tidy(tpl(("uci", "firewall"), {"WAN_NETWORKS": nets, "EXTRA_BLOCK": "\n" + extra if extra else ""}))
 
 
@@ -429,6 +454,8 @@ def build_members(spec, secrets_dir, carry_over=None):
     for item in spec.get("extra_nft", []):
         if item["name"] == "tailscale-mss":
             out.add("etc/nftables.d/12-tailscale-mss.nft", _read("nft", "tailscale-mss.nft"))
+        elif item["name"] == "modem-ttl":
+            out.add("etc/nftables.d/13-modem-ttl.nft", tpl(("nft", "modem-ttl.nft"), {"DEVICE": item["device"], "TTL": item.get("ttl", 65)}))
         else:
             out.add("etc/nftables.d/11-camera-wan-only.nft", tpl(("nft", "camera-wan-only.nft"), {"IP": item["ip"], "WAN_DEV": wan_egress(spec)}))
 

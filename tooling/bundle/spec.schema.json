@@ -102,6 +102,53 @@
     "wrt-dns-vpn-endpoint",
     "wrt-dns"
    ]
+  },
+  "wifi_encryption": {
+   "type": "string",
+   "enum": [
+    "psk2",
+    "psk2+ccmp",
+    "psk-mixed",
+    "sae",
+    "sae-mixed",
+    "none"
+   ]
+  },
+  "ipv4_or_cidr": {
+   "type": "string",
+   "pattern": "((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(/(3[0-2]|[12]?[0-9]))?",
+   "description": "IPv4 address or CIDR"
+  },
+  "wifi_sta": {
+   "type": "object",
+   "properties": {
+    "ssid": {
+     "$ref": "#/definitions/ssid"
+    },
+    "key_file": {
+     "$ref": "#/definitions/secret_file"
+    },
+    "encryption": {
+     "$ref": "#/definitions/wifi_encryption"
+    },
+    "disabled": {
+     "$ref": "#/definitions/bool"
+    },
+    "network": {
+     "type": "string",
+     "pattern": "[a-z][a-z0-9_]{0,14}",
+     "description": "UCI interface name: lowercase letter, then lowercase letters, digits, _ (15 at most)"
+    },
+    "metric": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 9999
+    }
+   },
+   "required": [
+    "ssid"
+   ],
+   "additionalProperties": false
   }
  },
  "type": "object",
@@ -329,14 +376,7 @@
        "$ref": "#/definitions/secret_file"
       },
       "encryption": {
-       "type": "string",
-       "enum": [
-        "psk2",
-        "psk2+ccmp",
-        "sae",
-        "sae-mixed",
-        "none"
-       ]
+       "$ref": "#/definitions/wifi_encryption"
       },
       "channel": {
        "type": "string",
@@ -352,12 +392,17 @@
       },
       "disabled": {
        "$ref": "#/definitions/bool"
+      },
+      "sta": {
+       "type": "array",
+       "maxItems": 4,
+       "items": {
+        "$ref": "#/definitions/wifi_sta"
+       }
       }
      },
      "required": [
-      "path",
-      "ssid",
-      "key_file"
+      "path"
      ],
      "additionalProperties": false
     },
@@ -379,14 +424,7 @@
        "$ref": "#/definitions/secret_file"
       },
       "encryption": {
-       "type": "string",
-       "enum": [
-        "psk2",
-        "psk2+ccmp",
-        "sae",
-        "sae-mixed",
-        "none"
-       ]
+       "$ref": "#/definitions/wifi_encryption"
       },
       "channel": {
        "type": "string",
@@ -402,12 +440,17 @@
       },
       "disabled": {
        "$ref": "#/definitions/bool"
+      },
+      "sta": {
+       "type": "array",
+       "maxItems": 4,
+       "items": {
+        "$ref": "#/definitions/wifi_sta"
+       }
       }
      },
      "required": [
-      "path",
-      "ssid",
-      "key_file"
+      "path"
      ],
      "additionalProperties": false
     }
@@ -650,15 +693,87 @@
       "type": "string",
       "enum": [
        "tailscale-mss",
-       "camera-wan-only"
+       "camera-wan-only",
+       "modem-ttl"
       ]
      },
      "ip": {
       "$ref": "#/definitions/ipv4"
+     },
+     "device": {
+      "type": "string",
+      "pattern": "[a-z][a-z0-9_.-]{0,14}",
+      "description": "network device name (oifname), as the kernel names it"
+     },
+     "ttl": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 255
      }
     },
     "required": [
      "name"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "firewall_rules": {
+   "type": "array",
+   "maxItems": 32,
+   "items": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "$ref": "#/definitions/name"
+     },
+     "src": {
+      "type": "string",
+      "enum": [
+       "lan",
+       "wan",
+       "tailscale"
+      ]
+     },
+     "src_ip": {
+      "$ref": "#/definitions/ipv4_or_cidr"
+     },
+     "dest_ip": {
+      "$ref": "#/definitions/ipv4_or_cidr"
+     },
+     "proto": {
+      "type": "string",
+      "enum": [
+       "tcp",
+       "udp",
+       "tcp udp",
+       "icmp"
+      ]
+     },
+     "dest_port": {
+      "type": "string",
+      "pattern": "[0-9]{1,5}(-[0-9]{1,5})?",
+      "description": "port or range N-M"
+     },
+     "target": {
+      "type": "string",
+      "enum": [
+       "ACCEPT",
+       "REJECT",
+       "DROP"
+      ]
+     },
+     "family": {
+      "type": "string",
+      "enum": [
+       "ipv4"
+      ]
+     }
+    },
+    "required": [
+     "name",
+     "src",
+     "proto",
+     "target"
     ],
     "additionalProperties": false
    }

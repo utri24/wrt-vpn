@@ -209,11 +209,11 @@ class PathOrder(unittest.TestCase):
         self.assertIn("paths.order: ts-exit is not available", str(cm.exception))
 
     def test_ts_paths_need_the_tailscale_section(self):
-        s = mutated(support.golden_spec(), ("tailscale", DELETE), ("identity", "keep"), ("paths", {"order": ["proxy-welcome", "ts-nano"]}))
+        s = mutated(support.golden_spec(), ("tailscale", DELETE), ("firewall_rules", DELETE), ("identity", "keep"), ("paths", {"order": ["proxy-welcome", "ts-nano"]}))
         with self.assertRaises(BundleError) as cm:
             check_semantics(s)
         self.assertIn("paths.order: ts-nano is not available", str(cm.exception))
-        no_ts = mutated(support.golden_spec(), ("tailscale", DELETE), ("identity", "keep"))
+        no_ts = mutated(support.golden_spec(), ("tailscale", DELETE), ("firewall_rules", DELETE), ("identity", "keep"))
         self.assertEqual(path_order(no_ts), ["proxy-welcome", "utri-ssh"])
 
 

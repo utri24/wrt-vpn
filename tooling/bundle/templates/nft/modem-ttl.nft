@@ -1,0 +1,7 @@
+# Included in inet fw4. Sets the IPv4 TTL of every packet leaving through the modem
+# device (@DEVICE@) to @TTL@, so that tethering detection by the carrier does not see
+# the decremented TTL of forwarded packets. Covers forwarded and router-originated traffic.
+chain modem_ttl_postrouting {
+    type filter hook postrouting priority mangle; policy accept;
+    oifname "@DEVICE@" ip ttl set @TTL@ counter comment "modem ttl"
+}

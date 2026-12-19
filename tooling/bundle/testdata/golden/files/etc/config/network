@@ -28,6 +28,19 @@ config interface 'wan'
 	option proto 'dhcp'
 	option metric '100'
 
+config interface 'modem'
+	option device 'usb0'
+	option proto 'dhcp'
+	option metric '200'
+
+config interface 'wwan'
+	option proto 'dhcp'
+	option metric '300'
+
+config interface 'wwan5'
+	option proto 'dhcp'
+	option metric '400'
+
 config route 'lan_route0'
 	option interface 'lan'
 	option target '192.168.88.0'

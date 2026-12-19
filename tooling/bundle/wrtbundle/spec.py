@@ -103,6 +103,68 @@ def verify(want, spec):
         raise BundleError("internal: utri-socks conflicts with wrt-priority2")
 
 
+# interface names a STA must not take: ours, plus the stock OpenWrt ones
+RESERVED_IFACES = {"lan", "wan", "wan6", "loopback", "modem", "tailscale", "globals"}
+
+
+def sta_entries(spec):
+    """[(band, index, sta dict)] in band then list order; only bands that have a radio."""
+    out = []
+    for band in ("2g", "5g"):
+        for i, sta in enumerate(spec.get("wifi", {}).get(band, {}).get("sta", [])):
+            out.append((band, i, sta))
+    return out
+
+
+def sta_network(sta):
+    return sta.get("network", "wwan")
+
+
+def wifi_errors(spec):
+    errs = []
+    for band in ("2g", "5g"):
+        w = spec.get("wifi", {}).get(band)
+        if not w:
+            continue
+        base = "wifi.%s" % band
+        if "ssid" not in w and "key_file" in w:
+            errs.append("%s.ssid: required with key_file" % base)
+        if "ssid" in w and "key_file" not in w and w.get("encryption", "psk2") != "none":
+            errs.append("%s.key_file: required unless encryption is none" % base)
+        for i, sta in enumerate(w.get("sta", [])):
+            if "key_file" not in sta and sta.get("encryption", "psk2") != "none":
+                errs.append("%s.sta[%d].key_file: required unless encryption is none" % (base, i))
+    seen = set()
+    for band, i, sta in sta_entries(spec):
+        net = sta_network(sta)
+        field = "wifi.%s.sta[%d].network" % (band, i)
+        if net in RESERVED_IFACES:
+            errs.append("%s: name is reserved" % field)
+        elif net in seen:
+            errs.append("%s: duplicate interface name" % field)
+        seen.add(net)
+    return errs
+
+
+def firewall_rule_errors(spec):
+    errs = []
+    seen = set()
+    for i, r in enumerate(spec.get("firewall_rules", [])):
+        base = "firewall_rules[%d]" % i
+        if r["name"] in seen:
+            errs.append("%s.name: duplicate" % base)
+        seen.add(r["name"])
+        if r["src"] == "tailscale" and "tailscale" not in spec:
+            errs.append("%s.src: tailscale zone exists only with the tailscale section" % base)
+        if "dest_port" in r:
+            if r["proto"] == "icmp":
+                errs.append("%s.dest_port: not valid with icmp" % base)
+            ports = [int(x) for x in r["dest_port"].split("-")]
+            if any(not 1 <= x <= 65535 for x in ports) or ports != sorted(ports):
+                errs.append("%s.dest_port: ports must be 1-65535 and a range ascending" % base)
+    return errs
+
+
 def check_semantics(spec):
     """Cross-field rules the schema cannot express. Messages name fields only."""
     errs = []
@@ -154,6 +216,14 @@ def check_semantics(spec):
             errs.append("extra_nft[%d].ip: required for camera-wan-only" % i)
         if item["name"] != "camera-wan-only" and "ip" in item:
             errs.append("extra_nft[%d].ip: not used by %s" % (i, item["name"]))
+        if item["name"] == "modem-ttl" and "device" not in item:
+            errs.append("extra_nft[%d].device: required for modem-ttl" % i)
+        if item["name"] != "modem-ttl":
+            for k in ("device", "ttl"):
+                if k in item:
+                    errs.append("extra_nft[%d].%s: not used by %s" % (i, k, item["name"]))
+    errs += wifi_errors(spec)
+    errs += firewall_rule_errors(spec)
     names = [i["name"] for i in spec.get("extra_nft", [])]
     if len(names) != len(set(names)):
         errs.append("extra_nft: a snippet is listed twice")
