@@ -39,11 +39,12 @@ on:
         required: false
         default: ''
 
-# A newer commit on the same pull request or branch cancels the older run.
+# A newer commit on the same pull request cancels the older run; master runs
+# always finish.
 # A run started by hand has a group of its own: a push never cancels it.
 concurrency:
   group: go-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-manual-{0}', github.run_id) || '' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

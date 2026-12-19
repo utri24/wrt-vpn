@@ -20,6 +20,11 @@ on:
       - '.github/workflows/bundle.yml'
   workflow_dispatch:
 
+# A newer commit on the same pull request cancels the older run.
+concurrency:
+  group: bundle-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

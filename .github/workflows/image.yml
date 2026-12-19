@@ -7,6 +7,12 @@ on:
   workflow_dispatch:
   push:
     tags: ['img-*']
+    # Only refreshes the download cache of the default branch (job warm-cache),
+    # which tag runs and new pull requests restore from.
+    branches: [master]
+    paths:
+      - 'image/pins.env'
+      - '.github/workflows/image.yml'
   pull_request:
     paths:
       - 'image/**'
@@ -27,15 +33,102 @@ on:
       - 'tooling/bundle/**'
       - '.github/workflows/image.yml'
 
+# A newer commit on a pull request cancels the older run. Tag, master and manual
+# runs are never cancelled by another run: a release must finish.
 concurrency:
-  group: image-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: image-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-manual-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  # Decides which of the jobs below a pull request needs. Tags and manual runs
+  # (releases and their checks) always run everything. If the file list cannot
+  # be read, everything runs.
+  changes:
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/img-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      unit: ${{ steps.f.outputs.unit }}
+      build: ${{ steps.f.outputs.build }}
+      boot: ${{ steps.f.outputs.boot }}
+    steps:
+      - id: f
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -u
+          unit=1; build=1; boot=1
+          if [ "$EVENT" = pull_request ]; then
+            if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') && [ -n "$files" ]; then
+              unit=0; build=0; boot=0
+              while IFS= read -r f; do
+                case "$f" in
+                .github/workflows/image.yml) unit=1; build=1; boot=1; continue ;;
+                esac
+                # image/tests/run-tests runs in an OpenWrt rootfs container: files, templates, bundle builder
+                case "$f" in *.md) ;; image/*|tooling/templates/*|tooling/bundle/*) unit=1 ;; esac
+                # the release image: overlay, package list, pins, controller sources, templates it installs
+                case "$f" in
+                image/tests/*|image/README.md) ;;
+                image/*|cmd/*|internal/*|go.mod|go.sum|Makefile|tooling/templates/*) build=1 ;;
+                esac
+                # the qemu boot test builds the same userland (with the controller) from the same inputs
+                case "$f" in
+                *.md|image/tests/in-container.sh|image/tests/run-tests|image/tests/make-fixtures|tooling/bundle/tests/*) ;;
+                *) boot=1 ;;
+                esac
+              done <<EOF
+          $files
+          EOF
+            else
+              echo "could not list the pull request files: running everything"
+            fi
+          fi
+          printf 'unit=%s\nbuild=%s\nboot=%s\n' "$unit" "$build" "$boot" >> "$GITHUB_OUTPUT"
+          echo "unit=$unit build=$build boot=$boot"
+
+  # Keeps the pinned downloads in the cache of the default branch (see "download
+  # cache" in the other jobs) after image/pins.env changes on master.
+  warm-cache:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: image/build/dl
+          key: image-dl-ramips-${{ hashFiles('image/pins.env') }}
+      - uses: actions/cache@v4
+        with:
+          path: image/build-malta/dl
+          key: image-dl-malta-${{ hashFiles('image/pins.env') }}
+      - run: image/build-image --fetch-only
+      - run: image/build-image --fetch-only --target malta --work image/build-malta
+
+  # First-boot defaults, service owner and the other image-owned scripts, in an
+  # OpenWrt rootfs container (needs no ImageBuilder).
+  unit:
+    needs: changes
+    if: needs.changes.outputs.unit == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: test first-boot defaults and service owner
+        run: image/tests/run-tests
+
   build:
+    needs: changes
+    if: needs.changes.outputs.build == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -46,6 +139,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential libncurses-dev zlib1g-dev gawk gettext libssl-dev \
             xsltproc rsync wget unzip python3 zstd file squashfs-tools qemu-user-static
+      # download cache: every file is pinned by sha256 and verified by build-image
+      # on each run, so a stale or damaged entry only costs the download again.
+      - uses: actions/cache@v4
+        with:
+          path: image/build/dl
+          key: image-dl-ramips-${{ hashFiles('image/pins.env') }}
       # Tag builds are releases: the manifest must be pinned and the infrastructure
       # denylist (repository secret) must be present. The version is the triggering
       # tag, passed explicitly; every other build is g<short sha>.
@@ -58,8 +157,6 @@ jobs:
           else
             echo "IMAGE_VERSION=g${GITHUB_SHA::8}" >> "$GITHUB_ENV"
           fi
-      - name: test first-boot defaults and service owner
-        run: image/tests/run-tests
       - name: build image
         run: image/build-image
       # The denylist secret reaches only builds of an img-* tag, or a manual run on
@@ -84,9 +181,11 @@ jobs:
 
   # Boots the image userland (same overlay and package list, malta/le target) under
   # qemu and checks first-boot defaults, wrt-vpn-early, wrt-vpn-services, a native
-  # bundle restore and the confirm timer. See image/tests/qemu/README.md. Not a
-  # release gate yet.
+  # bundle restore and the confirm timer. See image/tests/qemu/README.md. Gates the
+  # release; pull requests run it only when the userland it boots changed.
   boot-test:
+    needs: changes
+    if: needs.changes.outputs.boot == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -98,6 +197,10 @@ jobs:
             build-essential libncurses-dev zlib1g-dev gawk gettext libssl-dev \
             xsltproc rsync wget unzip python3 zstd file squashfs-tools \
             qemu-system-mips openssl
+      - uses: actions/cache@v4
+        with:
+          path: image/build-malta/dl
+          key: image-dl-malta-${{ hashFiles('image/pins.env') }}
       - name: build the malta image and boot it
         run: image/tests/qemu/run-boot-test
       - uses: actions/upload-artifact@v4
@@ -109,8 +212,9 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/img-')
-    needs: build
+    needs: [unit, build, boot-test]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
