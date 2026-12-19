@@ -6,6 +6,7 @@
   "authorized_keys_file": "authorized_keys",
   "root_password_file": "root-password-hash",
   "wan": {"proto": "dhcp", "macaddr": "02:00:00:00:00:01", "metric": 100},
+  "modem": {"proto": "dhcp", "device": "usb0", "metric": 200},
   "lan": {
     "ipaddr": "192.168.77.1",
     "netmask": "255.255.255.0",
@@ -17,8 +18,10 @@
     "routes": [{"target": "192.168.88.0", "netmask": "255.255.255.0", "gateway": "192.168.77.152"}]
   },
   "wifi": {
-    "2g": {"path": "platform/soc/1e140000.pcie/pci0000:00/0000:00:00.0/0000:01:00.0", "ssid": "lab-test-2g", "key_file": "wifi-key", "channel": "6", "country": "RU"},
-    "5g": {"path": "platform/soc/1e140000.pcie/pci0000:00/0000:00:01.0/0000:02:00.0", "ssid": "lab-test-5g", "key_file": "wifi-key", "channel": "auto", "country": "RU"}
+    "2g": {"path": "platform/soc/1e140000.pcie/pci0000:00/0000:00:00.0/0000:01:00.0", "ssid": "lab-test-2g", "key_file": "wifi-key", "channel": "6", "country": "RU",
+            "sta": [{"ssid": "upstream-2g", "key_file": "wifi-key", "encryption": "psk-mixed"}]},
+    "5g": {"path": "platform/soc/1e140000.pcie/pci0000:00/0000:00:01.0/0000:02:00.0", "ssid": "lab-test-5g", "key_file": "wifi-key", "channel": "auto", "country": "RU",
+            "sta": [{"ssid": "upstream-5g", "key_file": "wifi-key", "encryption": "sae-mixed", "network": "wwan5", "metric": 400, "disabled": true}]}
   },
   "relay": {
     "host": "203.0.113.10",
@@ -51,5 +54,9 @@
   },
   "capture": {"src_exclude_v4": ["192.168.77.152", "192.168.77.181"], "health_mode": "local"},
   "dns": {"profile": "standard", "overrides": {"rescue_allowed": false}},
-  "extra_nft": [{"name": "tailscale-mss"}, {"name": "camera-wan-only", "ip": "192.168.77.181"}]
+  "extra_nft": [{"name": "tailscale-mss"}, {"name": "camera-wan-only", "ip": "192.168.77.181"}, {"name": "modem-ttl", "device": "usb0"}],
+  "firewall_rules": [
+    {"name": "mgmt-web-from-tailnet", "src": "tailscale", "src_ip": "100.64.0.0/24", "proto": "tcp", "dest_port": "8080", "target": "ACCEPT"},
+    {"name": "block-cam-dns", "src": "lan", "src_ip": "192.168.77.181", "dest_ip": "9.9.9.9", "proto": "tcp udp", "dest_port": "53", "target": "DROP", "family": "ipv4"}
+  ]
 }

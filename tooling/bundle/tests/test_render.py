@@ -278,7 +278,7 @@ class TailscaleEnrolment(support.Workdir):
             check_semantics(mutated(support.golden_spec(), ("tailscale.auth_key_file", DELETE)))
 
     def test_no_tailscale_section_needs_no_enrolment(self):
-        s = mutated(support.golden_spec(), ("tailscale", DELETE), ("identity", "keep"))
+        s = mutated(support.golden_spec(), ("tailscale", DELETE), ("firewall_rules", DELETE), ("identity", "keep"))
         self.build(s)
 
 
