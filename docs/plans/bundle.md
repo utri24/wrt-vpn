@@ -1,6 +1,6 @@
 # Plan: per-router bundle — builder, format, apply (issue #1, step 3)
 
-Status: draft for review, 2026-12-19. Depends on the image (#2, released as `img-0.1.2`).
+Status: implemented (see "Implementation notes" at the end), 2026-12-19. Depends on the image (#2, released as `img-0.1.2`).
 Proven by hand on lab3: a bundle is files at their final paths plus
 `/etc/wrt-vpn/enabled-services`; `wrt-vpn-services` starts what it lists.
 
@@ -258,3 +258,36 @@ contracts of other routers), relay port from inventory, tailscaled port 41651 wi
 - Q1: keep lab1's relay key (no relay-side change) or a fresh key registered on the relay?
 - Q2: where router specs live: `vault/` (git-ignored) or a private repo path with secret
   references only (specs themselves hold addresses, not keys)?
+
+## Implementation notes (where the code differs from or refines the text above)
+
+- `wrt-vpn-early` does no recovery itself: it calls `wrt-bundle-apply --boot` (journals,
+  confirm timer), so the restore routine exists once. `invariants.sh` is the only extra file.
+- `bundle-info` also carries `serial` (the backup name, validated on apply).
+  `content_sha256` is the sha256 of the text of `<sha256>  <name>` lines of every member
+  except `bundle-info`, sorted by name (C locale). `bundle-files` lists every member except
+  itself (it includes `bundle-info`); apply refuses a bundle whose list is not exactly that.
+- The backup is `/etc/wrt-vpn/backup/<serial>-<unix time>.tgz` plus `<same>.absent` (the
+  recorded absences), both written before the rename that makes the backup visible. It also
+  covers the dropbear host keys (an `identity = fresh` apply removes them). `confirm.pending`
+  holds `backup=<path>`.
+- Files of the previous bundle are removed unless they are identity files
+  (`/etc/tailscale/*` except `authkey`, host keys): an `identity = keep` bundle without the
+  carry-over archive must not delete the router's identity.
+- Apply refuses while `confirm.pending`, `apply.journal` or `restore.journal` exists.
+- Tailscale preferences are a `config prefs 'prefs'` section of `/etc/config/tailscale`
+  (`hostname`, `exit_node`, `accept_routes`, `advertise_exit_node`, `advertise_routes`); the
+  loop passes `--accept-dns=false` as well. `auth_key_file` is only valid with `identity = fresh`
+  (and then required); the default identity is `keep`.
+- The wireless config needs the radio hardware `path` per band (spec field); the LAN bridge
+  ports default to `lan1 lan2`, the WAN device to `wan` (Mi Router 3G). No `wan6` (IPv6 is
+  out of scope for v1).
+- `camera-wan-only` matches `ip saddr` (the snippet takes an address, not a MAC) and
+  `force-derp` uses the shared set name `hub_endpoint_v4` with the fw4 script include
+  `wrt_endpoint_nft`, both generic. Only the v2 Xray probe inbounds are generated
+  (`probe-in`, `probe-udp2-*`, `ctl-in`); the v1 `probe-tcp-*` ports are not.
+- Test-only environment hooks of the on-router scripts: `WRT_BUNDLE_FOREGROUND`,
+  `WRT_BUNDLE_CONFIRM_SECS`, `WRT_BUNDLE_REBOOT`, `WRT_BUNDLE_REBOOT_DELAY`,
+  `WRT_TS_LOOP_INTERVAL`, `WRT_TS_LOOP_TRIES`.
+- `wrt-upgrade` (ops tool) and the lab acceptance runs are not part of this change.
+
