@@ -112,6 +112,7 @@ kmod-usb-net-cdc-mbim
 umbim
 kmod-usb-net-cdc-ether
 kmod-usb-net-rndis
+usb-modeswitch
 kmod-usb-net-cdc-ncm
 kmod-usb-acm
 wwan
