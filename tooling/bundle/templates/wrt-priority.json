@@ -1,0 +1,21 @@
+{
+  "xray_api": "127.0.0.1:19090",
+  "tailscale_socket": "/var/run/tailscale/tailscaled.sock",
+  "tailnet_peer": "@TAILNET_PEER@",
+  "probe_inbound": {"addr": "127.0.0.1:19150", "user_prefix": "probe-", "password": "probe"},
+  "paths": [],
+  "last_resort": ["utri-ssh"],
+  "fail_open": "direct",
+  "ctl_balancer": "priority-ctl",
+  "ctl_rotation": ["proxy-welcome", "utri-ssh"],
+  "targets": [
+    {"url": "https://meduza.io/", "max_end": 400000},
+    {"url": "https://novayagazeta.eu/main_snippet_europe_v4.png", "max_end": 276000}
+  ],
+  "intervals": {"active": 60, "fast": 15, "recovery_vision": 600, "recovery_last_resort": 120,
+                "recovery_ts_nano": 120, "fail_open_fast_for": 300,
+                "backoff_min": 600, "backoff_max": 3600, "jitter_pct": 10,
+                "probe_budget": 12, "utri_stop_after": 600},
+  "utri": {"socks_addr": "@SOCKS_ADDR@", "host": "@UTRI_HOST@", "user": "@UTRI_USER@", "port": 22,
+           "key": "/etc/ssh/wrt-utri-socks/id_ed25519", "known_hosts": "/etc/ssh/wrt-utri-socks/known_hosts"}
+}

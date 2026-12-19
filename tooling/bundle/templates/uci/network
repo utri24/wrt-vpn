@@ -1,0 +1,19 @@
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	option ipaddr '127.0.0.1'
+	option netmask '255.0.0.0'
+
+config globals 'globals'
+	option packet_steering '1'
+
+config device 'br_lan'
+	option name 'br-lan'
+	option type 'bridge'
+@LAN_PORTS@
+config interface 'lan'
+	option device 'br-lan'
+	option proto 'static'
+	option ipaddr '@LAN_IPADDR@'
+	option netmask '@LAN_NETMASK@'
+@WAN_BLOCK@@MODEM_BLOCK@@ROUTES_BLOCK@

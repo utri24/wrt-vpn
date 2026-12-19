@@ -6,3 +6,4 @@ vault/
 .public-denylist
 /image/build/
 /image/out/
+__pycache__/
