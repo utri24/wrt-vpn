@@ -15,7 +15,7 @@ class PathRules(unittest.TestCase):
                   "etc/xray-ts/config.json", "etc/wrt-priority.json", "etc/wrt-priority/x", "etc/wrt-endpoint/template.json",
                   "etc/wrt-capture.conf", "etc/wrt-dns.json", "etc/utri-socks.conf", "etc/wrt-ts-exit.conf",
                   "etc/wrt-linkmon.conf", "etc/nftables.d/10-x.nft", "etc/tailscale/tailscaled.state", "etc/tailscale/authkey",
-                  "etc/crontabs/root", "etc/wrt-vpn/enabled-services", "etc/wrt-vpn/bundle-info",
+                  "etc/crontabs/root", "etc/mwan3.user", "etc/wrt-vpn/enabled-services", "etc/wrt-vpn/bundle-info",
                   "etc/wrt-vpn/root-password-hash", "etc/wrt-vpn/bundle-files"):
             self.assertIsNone(paths.path_problem(n), n)
 

@@ -1,0 +1,71 @@
+#!/bin/sh
+# Install as /usr/local/sbin/wrt-ts-reconnect.
+# Usage: wrt-ts-reconnect REASON
+#
+# Makes tailscaled leave a dead uplink after an uplink change (a WAN failover, an LTE
+# loss). Without it tailscaled keeps its control, DERP and log TCP sessions on the old
+# uplink until their keepalives expire (about 6.5 minutes). `tailscale debug rebind`
+# reopens UDP and re-runs STUN; restarting xray-ts (tailscaled's only TCP proxy) closes
+# every control, DERP and log TCP session from the peer side, so tailscaled sees EOF and
+# redials at once over the current uplink (with the current uplink's mwan3 mark).
+#
+# Not `tailscale debug break-tcp-conns`: it close(2)s raw descriptors behind Go's
+# netpoller; blocked readers are not woken and reused descriptor numbers corrupted a
+# DERP TLS stream ("tls: bad record MAC").
+#
+# Called by the bundle's /etc/mwan3.user (the uplink events of mwan3), which runs it
+# with an empty environment; the system PATH is appended here. Returns at once: the work runs
+# detached. Rate limit: at most one run per TS_MIN_INTERVAL seconds. An event inside the
+# window is not dropped: one trailing run is scheduled at the window end, so the last
+# uplink change of a flap is always reconciled (no storm, no stale state).
+# A router without tailscaled running does nothing.
+PATH=${PATH:+$PATH:}/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+TAG=wrt-ts-reconnect
+TS_STAMP=/tmp/wrt-ts-reconnect.stamp
+TS_PENDING=/tmp/wrt-ts-reconnect.pending
+TS_LOCK=/tmp/wrt-ts-reconnect.lock
+TS_MIN_INTERVAL=${WRT_TS_MIN_INTERVAL:-30}
+TS_DELAY=${WRT_TS_DELAY:-3}
+reason=${1:-event}
+
+uptime_s() {
+	cut -d. -f1 /proc/uptime
+}
+
+ts_run() {
+	pidof tailscaled >/dev/null 2>&1 || exit 0
+	sleep "$TS_DELAY"
+	printf '%s\n' "$(uptime_s)" > "$TS_STAMP"
+	logger -t "$TAG" "tailscale reconnect: rebind + xray-ts restart ($1)"
+	tailscale debug rebind
+	[ -x /etc/init.d/xray-ts ] && /etc/init.d/xray-ts restart
+}
+
+(
+	flock -n 9 || exit 0
+	now="$(uptime_s)"
+	last="$(cat "$TS_STAMP" 2>/dev/null || echo 0)"
+	case "$last" in ''|*[!0-9]*) last=0 ;; esac
+	# Uptime resets on reboot while /tmp is cleared too, so last<=now holds.
+	wait_s=$((last + TS_MIN_INTERVAL - now))
+	if [ "$last" -eq 0 ] || [ "$wait_s" -le 0 ]; then
+		# Claim the window before releasing the lock.
+		printf '%s\n' "$now" > "$TS_STAMP"
+		( ts_run "$reason" ) 9>&- >/dev/null 2>&1 &
+		exit 0
+	fi
+	if [ -e "$TS_PENDING" ]; then
+		logger -t "$TAG" "tailscale reconnect: $reason folded into pending run"
+		exit 0
+	fi
+	: > "$TS_PENDING"
+	logger -t "$TAG" "tailscale reconnect: $reason rate-limited, trailing run in ${wait_s}s"
+	(
+		sleep "$wait_s"
+		rm -f "$TS_PENDING"
+		ts_run "trailing $reason"
+	) 9>&- >/dev/null 2>&1 &
+) 9>"$TS_LOCK"
+exit 0

@@ -1,0 +1,234 @@
+#!/bin/sh
+# Install as /usr/local/sbin/qmi-lte-recover.
+# Structural health check and staged recovery of a QMI LTE interface.
+#
+#   qmi-lte-recover status                      one line: device, bearer, interface state
+#   qmi-lte-recover check [--reason SOURCE]     count a failed check; recover after the threshold
+#   qmi-lte-recover recover [--reason SOURCE]   recover now (cooldown applies)
+#   qmi-lte-recover watch                       boot grace, then `check` every INTERVAL seconds
+#
+# "Healthy" is structural: the control device exists, the bearer reports connected, the
+# interface and its dynamic IPv4 interface (<interface>_4) are up and the latter has an
+# address. Reachability is not judged here: mwan3's trackers only hint (a `disconnected`
+# event runs `check`); a reset needs a missing bearer or address as well.
+# Recovery: cycle the interface; when that fails (or the QMI service does not answer),
+# re-enumerate the modem on USB.
+#
+# Configuration, /etc/config/wrt_lte section main (written by the bundle):
+#   interface       UCI interface name of the modem          (default modem)
+#   device          QMI control device                       (required, /dev/cdc-wdmN)
+#   fail_threshold  failed checks before a recovery          (default 2)
+#   cooldown        seconds between recoveries               (default 300)
+#   boot_grace      seconds `watch` waits after start        (default 90)
+#   interval        seconds between watch checks             (default 60)
+#   verify_attempts 2 s polls waiting for health afterwards  (default 60)
+set -u
+
+cfg() { # <option> <default>
+	local v
+	v=$(uci -q get "wrt_lte.main.$1")
+	printf '%s' "${v:-$2}"
+}
+
+DEV=$(cfg device "")
+INTERFACE=$(cfg interface modem)
+DYNAMIC_INTERFACE="${INTERFACE}_4"
+FAIL_THRESHOLD=$(cfg fail_threshold 2)
+COOLDOWN_SECS=$(cfg cooldown 300)
+BOOT_GRACE_SECS=$(cfg boot_grace 90)
+CHECK_INTERVAL_SECS=$(cfg interval 60)
+VERIFY_ATTEMPTS=$(cfg verify_attempts 60)
+STATE_DIR=/tmp/qmi-lte-recover
+LOCK_DIR=/tmp/qmi-lte-recover.lock
+
+[ -n "$DEV" ] || { echo "qmi-lte-recover: wrt_lte.main.device is not configured" >&2; exit 3; }
+
+log() {
+	logger -t qmi-lte-recover "$*"
+}
+
+uptime_secs() {
+	local value
+	read -r value _ < /proc/uptime
+	echo "${value%%.*}"
+}
+
+qmi_connected() {
+	[ -c "$DEV" ] || return 1
+	[ "$(uqmi -s -d "$DEV" -t 1000 --get-data-status 2>/dev/null)" = '"connected"' ]
+}
+
+qmi_responding() {
+	local status
+	[ -c "$DEV" ] || return 1
+	status="$(uqmi -s -d "$DEV" -t 1000 --get-data-status 2>/dev/null)"
+	[ "$status" = '"connected"' ] || [ "$status" = '"disconnected"' ]
+}
+
+interface_up() {
+	[ "$(ubus call "network.interface.$1" status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null)" = "true" ]
+}
+
+lte_address() {
+	ubus call "network.interface.$DYNAMIC_INTERFACE" status 2>/dev/null |
+		jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null
+}
+
+structural_ok() {
+	[ -c "$DEV" ] || return 1
+	qmi_connected || return 1
+	interface_up "$INTERFACE" || return 1
+	interface_up "$DYNAMIC_INTERFACE" || return 1
+	[ -n "$(lte_address)" ] || return 1
+}
+
+with_lock() {
+	mkdir "$LOCK_DIR" 2>/dev/null
+}
+
+unlock() {
+	rmdir "$LOCK_DIR" 2>/dev/null || true
+}
+
+show_status() {
+	local bearer=disconnected lte_up=no dynamic_up=no address=none failures=0 last=never
+	qmi_connected && bearer=connected
+	interface_up "$INTERFACE" && lte_up=yes
+	interface_up "$DYNAMIC_INTERFACE" && dynamic_up=yes
+	address="$(lte_address)"
+	[ -n "$address" ] || address=none
+	[ -f "$STATE_DIR/failures" ] && read -r failures < "$STATE_DIR/failures"
+	[ -f "$STATE_DIR/last_attempt" ] && read -r last < "$STATE_DIR/last_attempt"
+	printf 'device=%s bearer=%s interface=%s up=%s dynamic_up=%s address=%s failures=%s last_attempt=%s\n' \
+		"$([ -c "$DEV" ] && echo present || echo absent)" "$bearer" "$INTERFACE" "$lte_up" "$dynamic_up" "$address" "$failures" "$last"
+}
+
+wait_healthy() {
+	local i=0
+	while [ "$i" -lt "$VERIFY_ATTEMPTS" ]; do
+		if interface_up "$INTERFACE" && interface_up "$DYNAMIC_INTERFACE" && [ -n "$(lte_address)" ]; then
+			structural_ok
+			return $?
+		fi
+		sleep 2
+		i=$((i + 1))
+	done
+	return 1
+}
+
+usb_reenumerate() {
+	local device_path usb_id waited=0
+
+	device_path="$(readlink -f "/sys/class/usbmisc/${DEV##*/}/device" 2>/dev/null)"
+	usb_id="$(basename "$(dirname "$device_path")")"
+	[ -n "$device_path" ] && [ -e "/sys/bus/usb/devices/$usb_id" ] || {
+		log "cannot discover USB parent for $DEV"
+		return 1
+	}
+
+	log "re-enumerating USB modem $usb_id"
+	ifdown "$INTERFACE" >/dev/null 2>&1 || true
+	echo "$usb_id" > /sys/bus/usb/drivers/usb/unbind || return 1
+	sleep 5
+	echo "$usb_id" > /sys/bus/usb/drivers/usb/bind || return 1
+	while [ "$waited" -lt 60 ] && [ ! -c "$DEV" ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+	[ -c "$DEV" ] || return 1
+	sleep 10
+	ifup "$INTERFACE" >/dev/null 2>&1 || true
+}
+
+do_recover() {
+	local reason=$1 now elapsed=0 last
+
+	with_lock || {
+		log "recovery skipped: another recovery is running (reason=$reason)"
+		return 0
+	}
+	trap unlock EXIT HUP INT TERM
+	mkdir -p "$STATE_DIR"
+	now="$(uptime_secs)"
+	if [ -f "$STATE_DIR/last_attempt" ]; then
+		read -r last < "$STATE_DIR/last_attempt"
+		elapsed=$((now - last))
+	fi
+	if [ "$elapsed" -gt 0 ] && [ "$elapsed" -lt "$COOLDOWN_SECS" ]; then
+		log "recovery suppressed by cooldown (${elapsed}s/${COOLDOWN_SECS}s, reason=$reason)"
+		return 0
+	fi
+
+	echo "$now" > "$STATE_DIR/last_attempt"
+	log "starting LTE recovery (reason=$reason)"
+
+	if qmi_responding; then
+		ifdown "$INTERFACE" >/dev/null 2>&1 || true
+		sleep 2
+		ifup "$INTERFACE" >/dev/null 2>&1 || true
+		if wait_healthy; then
+			echo 0 > "$STATE_DIR/failures"
+			log "LTE recovery succeeded after interface cycle: address=$(lte_address)"
+			return 0
+		fi
+		log "interface cycle failed; escalating to USB re-enumeration"
+	else
+		log "QMI control service is unresponsive; escalating to USB re-enumeration"
+	fi
+
+	usb_reenumerate || {
+		log "USB re-enumeration failed"
+		return 1
+	}
+	if wait_healthy; then
+		echo 0 > "$STATE_DIR/failures"
+		log "LTE recovery succeeded after USB re-enumeration: address=$(lte_address)"
+		return 0
+	fi
+
+	log "LTE recovery failed after USB re-enumeration"
+	return 1
+}
+
+check_health() {
+	local reason=$1 failures=0
+
+	mkdir -p "$STATE_DIR"
+	if structural_ok; then
+		echo 0 > "$STATE_DIR/failures"
+		return 0
+	fi
+
+	with_lock || return 0
+	trap unlock EXIT HUP INT TERM
+	[ -f "$STATE_DIR/failures" ] && read -r failures < "$STATE_DIR/failures"
+	failures=$((failures + 1))
+	echo "$failures" > "$STATE_DIR/failures"
+	log "structural check failed ${failures}/${FAIL_THRESHOLD} (reason=$reason)"
+	unlock
+	trap - EXIT HUP INT TERM
+
+	[ "$failures" -ge "$FAIL_THRESHOLD" ] || return 1
+	do_recover "$reason"
+}
+
+watch() {
+	sleep "$BOOT_GRACE_SECS"
+	while true; do
+		check_health watchdog || true
+		sleep "$CHECK_INTERVAL_SECS"
+	done
+}
+
+reason=manual
+if [ "${2:-}" = "--reason" ] && [ -n "${3:-}" ]; then
+	reason=$3
+fi
+
+case "${1:-}" in
+	status) show_status ;;
+	check) check_health "$reason" ;;
+	recover) do_recover "$reason" ;;
+	watch) watch ;;
+	*) echo "usage: $0 {status|check [--reason source]|recover [--reason source]|watch}" >&2; exit 2 ;;
+esac

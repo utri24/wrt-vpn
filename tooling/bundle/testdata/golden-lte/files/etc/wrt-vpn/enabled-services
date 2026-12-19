@@ -1,0 +1,12 @@
+reverse_ssh
+qmi-bearer-reset
+wrt-dns
+xray-ts
+tailscale
+wrt-ts-exit
+mwan3
+qmi-lte-watchdog
+xray
+wrt-priority2
+wrt-capture
+wrt-dns-vpn-endpoint

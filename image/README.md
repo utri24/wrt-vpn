@@ -26,6 +26,10 @@ ImageBuilder enables every init script it finds in the rootfs that is not in
 `DISABLED_SERVICES`, so `build-image` disables every init script named in
 `overlay.list` except `wrt-vpn-early` and `wrt-vpn-services` (plus `mwan3` and
 `https-dns-proxy`); `check-image` expects exactly those two start links.
+The QMI LTE helpers (`qmi-bearer-reset`, `qmi-lte-watchdog`, the `01-rename-wwan` hotplug,
+`qmi-lte-recover`, `wrt-ts-reconnect`; [template](../tooling/templates/lte-qmi/README.md))
+are installed the same way and enabled only by a bundle with a QMI modem or an `mwan3`
+section; the rename hotplug and both inits do nothing without `/etc/config/wrt_lte`.
 
 ## Bundle mechanism (image part, [bundle plan](../docs/plans/bundle.md))
 

@@ -20,7 +20,7 @@ LIST=$W/enabled-services
 HASH=$W/root-password-hash
 INITD=/etc/init.d
 # the image's own service set (also check-image's list); other init scripts are never touched
-OURS="xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns"
+OURS="xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns mwan3 qmi-bearer-reset qmi-lte-watchdog"
 
 _log() { logger -t wrt-vpn-early "$*"; }
 

@@ -100,7 +100,10 @@
     "wrt-ts-exit",
     "utri-socks",
     "wrt-dns-vpn-endpoint",
-    "wrt-dns"
+    "wrt-dns",
+    "mwan3",
+    "qmi-bearer-reset",
+    "qmi-lte-watchdog"
    ]
   },
   "wifi_encryption": {
@@ -135,20 +138,65 @@
      "$ref": "#/definitions/bool"
     },
     "network": {
-     "type": "string",
-     "pattern": "[a-z][a-z0-9_]{0,14}",
-     "description": "UCI interface name: lowercase letter, then lowercase letters, digits, _ (15 at most)"
+     "$ref": "#/definitions/iface_name"
     },
     "metric": {
      "type": "integer",
      "minimum": 1,
      "maximum": 9999
+    },
+    "defaultroute": {
+     "$ref": "#/definitions/bool"
+    },
+    "peerdns": {
+     "$ref": "#/definitions/bool"
     }
    },
    "required": [
     "ssid"
    ],
    "additionalProperties": false
+  },
+  "iface_name": {
+   "type": "string",
+   "pattern": "[a-z][a-z0-9_]{0,14}",
+   "description": "UCI interface name: lowercase letter, then lowercase letters, digits, _ (15 at most)"
+  },
+  "modem_iface_name": {
+   "type": "string",
+   "pattern": "[a-z][a-z0-9_]{0,11}",
+   "description": "UCI interface name of the modem: lowercase letter, then lowercase letters, digits, _ (12 at most; the QMI dynamic interface adds _4)"
+  },
+  "table_id": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 65535,
+   "description": "routing table number (not 253-255)"
+  },
+  "priority": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 32765
+  },
+  "ip_mark": {
+   "type": "string",
+   "pattern": "0x[0-9a-fA-F]{1,8}(/0x[0-9a-fA-F]{1,8})?",
+   "description": "fwmark 0xN or 0xN/0xMASK"
+  },
+  "hex_mask": {
+   "type": "string",
+   "pattern": "0x[0-9a-fA-F]{1,8}",
+   "description": "hex mask 0xN"
+  },
+  "uci_name": {
+   "type": "string",
+   "pattern": "[A-Za-z0-9_]{1,32}",
+   "description": "UCI section name: letters, digits, _"
+  },
+  "policy_name": {
+   "type": "string",
+   "pattern": "[A-Za-z0-9_]{1,15}",
+   "description": "mwan3 policy name: letters, digits, _ (15 at most)"
   }
  },
  "type": "object",
@@ -228,6 +276,17 @@
     },
     "pppoe_password_file": {
      "$ref": "#/definitions/secret_file"
+    },
+    "peerdns": {
+     "$ref": "#/definitions/bool"
+    },
+    "dns": {
+     "type": "array",
+     "items": {
+      "$ref": "#/definitions/ipv4"
+     },
+     "minItems": 1,
+     "maxItems": 4
     }
    },
    "required": [
@@ -308,6 +367,17 @@
        },
        "gateway": {
         "$ref": "#/definitions/ipv4"
+       },
+       "interface": {
+        "$ref": "#/definitions/iface_name"
+       },
+       "table": {
+        "$ref": "#/definitions/table_id"
+       },
+       "metric": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9999
        }
       },
       "required": [
@@ -347,6 +417,41 @@
     },
     "apn_file": {
      "$ref": "#/definitions/secret_file"
+    },
+    "interface": {
+     "$ref": "#/definitions/modem_iface_name"
+    },
+    "dns": {
+     "type": "array",
+     "items": {
+      "$ref": "#/definitions/ipv4"
+     },
+     "minItems": 1,
+     "maxItems": 4
+    },
+    "peerdns": {
+     "$ref": "#/definitions/bool"
+    },
+    "delegate": {
+     "$ref": "#/definitions/bool"
+    },
+    "pin_file": {
+     "$ref": "#/definitions/secret_file"
+    },
+    "username_file": {
+     "$ref": "#/definitions/secret_file"
+    },
+    "password_file": {
+     "$ref": "#/definitions/secret_file"
+    },
+    "auth": {
+     "type": "string",
+     "enum": [
+      "none",
+      "pap",
+      "chap",
+      "both"
+     ]
     }
    },
    "required": [
@@ -613,6 +718,38 @@
      "items": {
       "$ref": "#/definitions/cidr4"
      }
+    },
+    "ts_exit": {
+     "type": "object",
+     "properties": {
+      "p_tailnet": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 32766
+      },
+      "p_marked": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 32766
+      },
+      "p_unreach": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 32766
+      },
+      "p_skip": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 32766
+      },
+      "skip_target": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 32766
+      }
+     },
+     "required": [],
+     "additionalProperties": false
     }
    },
    "required": [],
@@ -735,7 +872,19 @@
       ]
      },
      "src_ip": {
-      "$ref": "#/definitions/ipv4_or_cidr"
+      "anyOf": [
+       {
+        "$ref": "#/definitions/ipv4_or_cidr"
+       },
+       {
+        "type": "array",
+        "items": {
+         "$ref": "#/definitions/ipv4_or_cidr"
+        },
+        "minItems": 1,
+        "maxItems": 16
+       }
+      ]
      },
      "dest_ip": {
       "$ref": "#/definitions/ipv4_or_cidr"
@@ -777,6 +926,190 @@
     ],
     "additionalProperties": false
    }
+  },
+  "ip_rules": {
+   "type": "array",
+   "maxItems": 16,
+   "items": {
+    "type": "object",
+    "properties": {
+     "src": {
+      "$ref": "#/definitions/ipv4_or_cidr"
+     },
+     "dest": {
+      "$ref": "#/definitions/ipv4_or_cidr"
+     },
+     "lookup": {
+      "$ref": "#/definitions/table_id"
+     },
+     "priority": {
+      "$ref": "#/definitions/priority"
+     },
+     "mark": {
+      "$ref": "#/definitions/ip_mark"
+     }
+    },
+    "required": [
+     "lookup"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "mwan3": {
+   "type": "object",
+   "properties": {
+    "mmx_mask": {
+     "$ref": "#/definitions/hex_mask"
+    },
+    "interfaces": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 8,
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "$ref": "#/definitions/iface_name"
+       },
+       "trackers": {
+        "type": "array",
+        "items": {
+         "$ref": "#/definitions/ipv4"
+        },
+        "minItems": 1,
+        "maxItems": 8
+       },
+       "count": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20
+       },
+       "timeout": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 60
+       },
+       "interval": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 3600
+       },
+       "down": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20
+       },
+       "up": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20
+       },
+       "reliability": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8
+       }
+      },
+      "required": [
+       "name",
+       "trackers"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "members": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 16,
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "$ref": "#/definitions/uci_name"
+       },
+       "interface": {
+        "$ref": "#/definitions/iface_name"
+       },
+       "metric": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+       },
+       "weight": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+       }
+      },
+      "required": [
+       "interface"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "policies": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 8,
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "$ref": "#/definitions/policy_name"
+       },
+       "members": {
+        "type": "array",
+        "items": {
+         "$ref": "#/definitions/uci_name"
+        },
+        "minItems": 1,
+        "maxItems": 16
+       },
+       "last_resort": {
+        "type": "string",
+        "enum": [
+         "unreachable",
+         "blackhole",
+         "default"
+        ]
+       }
+      },
+      "required": [
+       "name",
+       "members"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "rules": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 16,
+     "items": {
+      "type": "object",
+      "properties": {
+       "dest_ip": {
+        "$ref": "#/definitions/ipv4_or_cidr"
+       },
+       "policy": {
+        "$ref": "#/definitions/policy_name"
+       }
+      },
+      "required": [
+       "dest_ip",
+       "policy"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "interfaces",
+    "members",
+    "policies",
+    "rules"
+   ],
+   "additionalProperties": false
   }
  }
 }

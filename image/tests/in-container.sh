@@ -465,5 +465,135 @@ else
 fi
 unset WRT_BUNDLE_FOREGROUND WRT_BUNDLE_REBOOT WRT_BUNDLE_REBOOT_DELAY
 
+# ----------------------------------------------- QMI LTE, mwan3 hook, uplink reconnect
+# The lab2-like bundle (QMI modem, mwan3) applies: /etc/mwan3.user and /etc/config/wrt_lte
+# are allowed members and the derived service list names the LTE services and mwan3.
+if [ -f "$FX/golden-lte.tgz" ]; then
+	reset_bundle_state
+	apply --force-router "$FX/golden-lte.tgz"; rc=$?
+	[ $rc -eq 0 ] && [ -f /etc/mwan3.user ] && [ -f /etc/config/mwan3 ] && [ -f /etc/config/wrt_lte ] && [ -f /etc/wrt-ts-exit.conf ] \
+		&& grep -qx mwan3 /etc/wrt-vpn/enabled-services && grep -qx qmi-lte-watchdog /etc/wrt-vpn/enabled-services && grep -qx qmi-bearer-reset /etc/wrt-vpn/enabled-services \
+		&& ok "the QMI/mwan3 bundle passes validation and applies (mwan3.user, wrt_lte, mwan3, wrt-ts-exit.conf, LTE services)" \
+		|| { fail "QMI/mwan3 bundle rejected"; cat /tmp/apply.out; }
+	expect "the rendered mwan3 config parses with uci" uci -q show mwan3
+	[ "$(uci -q get mwan3.wan_failover.use_member | wc -w)" = 2 ] && [ "$(uci -q get mwan3.lte.track_ip | wc -w)" = 2 ] \
+		&& ok "mwan3 policy and trackers read back through uci" || fail "mwan3 config reads back wrong"
+	[ "$(uci -q get network.lte.proto)" = qmi ] && [ "$(uci -q get network.lte.peerdns)" = 0 ] && [ "$(uci -q get network.uplink.defaultroute)" = 0 ] \
+		&& ok "network: QMI interface, peerdns and the STA defaultroute read back through uci" || fail "network options read back wrong"
+	[ "$(uci -q get wrt_lte.main.device)" = /dev/cdc-wdm0 ] && [ "$(uci -q get wrt_lte.main.interface)" = lte ] && ok "wrt_lte config reads back through uci" || fail "wrt_lte wrong"
+	cp /etc/mwan3.user /tmp/mwan3.user.bundle
+else
+	fail "QMI/mwan3 golden bundle fixture missing"
+fi
+reset_bundle_state
+
+for f in hotplug-net-rename-wwan qmi-bearer-reset.init qmi-lte-watchdog.init qmi-lte-recover wrt-ts-reconnect; do
+	expect "lte-qmi/$f has valid shell syntax" sh -n /templates/lte-qmi/$f
+done
+expect "the rendered mwan3.user has valid shell syntax" sh -n /tmp/mwan3.user.bundle
+
+STUBS=/tmp/lte-stubs; rm -rf $STUBS /tmp/lte.log; mkdir -p $STUBS /tmp/lte-ubus
+for c in logger ifup ifdown; do
+	printf '#!/bin/sh\necho "%s $*" >> /tmp/lte.log\n' "$c" > $STUBS/$c; chmod 755 $STUBS/$c
+done
+printf '#!/bin/sh\nexit 0\n' > $STUBS/sleep; chmod 755 $STUBS/sleep
+printf '#!/bin/sh\ncat /tmp/lte-ubus/uqmi 2>/dev/null\n' > $STUBS/uqmi; chmod 755 $STUBS/uqmi
+# ubus call network.interface.<name> status -> /tmp/lte-ubus/<name>.json (absent: empty)
+printf '#!/bin/sh\ncat "/tmp/lte-ubus/${2#network.interface.}.json" 2>/dev/null\n' > $STUBS/ubus; chmod 755 $STUBS/ubus
+lte_conf() { printf "config lte 'main'\n\toption interface 'lte'\n\toption device '/dev/null'\n%s" "$1" > /etc/config/wrt_lte; }
+lte_state() { # <bearer-json> <up:true|false>
+	printf '%s\n' "$1" > /tmp/lte-ubus/uqmi
+	printf '{"up": %s}\n' "$2" > /tmp/lte-ubus/lte.json
+	if [ "$2" = true ]; then printf '{"up": true, "ipv4-address": [{"address": "10.9.8.7"}]}\n' > /tmp/lte-ubus/lte_4.json; else printf '{"up": false}\n' > /tmp/lte-ubus/lte_4.json; fi
+}
+recover() { PATH=$STUBS:$PATH sh /templates/lte-qmi/qmi-lte-recover "$@"; }
+
+# rename hotplug: only with a bundle-written wrt_lte, only wwan*, only on add
+printf '#!/bin/sh\necho "ip $*" >> /tmp/lte.log\n' > $STUBS/ip; chmod 755 $STUBS/ip
+rm -f /tmp/lte.log /etc/config/wrt_lte
+PATH=$STUBS:$PATH ACTION=add DEVICENAME=wwan0 sh /templates/lte-qmi/hotplug-net-rename-wwan
+[ ! -e /tmp/lte.log ] && ok "rename hotplug: nothing without /etc/config/wrt_lte" || fail "rename hotplug acted without wrt_lte"
+lte_conf ""
+PATH=$STUBS:$PATH ACTION=add DEVICENAME=wwan0 sh /templates/lte-qmi/hotplug-net-rename-wwan
+grep -qx 'ip link set wwan0 name modem' /tmp/lte.log && grep -qx 'ip link set wwan0 down' /tmp/lte.log && ok "rename hotplug: wwan0 is renamed to modem (left down for netifd)" || fail "rename hotplug did not rename: $(cat /tmp/lte.log 2>/dev/null)"
+rm -f /tmp/lte.log
+PATH=$STUBS:$PATH ACTION=add DEVICENAME=usb0 sh /templates/lte-qmi/hotplug-net-rename-wwan
+PATH=$STUBS:$PATH ACTION=remove DEVICENAME=wwan0 sh /templates/lte-qmi/hotplug-net-rename-wwan
+PATH=$STUBS:$PATH ACTION=add DEVICENAME=eth0 sh /templates/lte-qmi/hotplug-net-rename-wwan
+[ ! -e /tmp/lte.log ] && ok "rename hotplug: other devices and other actions are left alone" || fail "rename hotplug touched another device"
+
+# qmi-lte-recover: structural check, threshold, cooldown, configuration from wrt_lte
+rm -f /etc/config/wrt_lte; recover status >/dev/null 2>&1; rc=$?
+[ $rc -eq 3 ] && ok "qmi-lte-recover refuses to run without wrt_lte.main.device" || fail "qmi-lte-recover without config exited $rc"
+lte_conf "	option verify_attempts '1'
+"
+rm -rf /tmp/qmi-lte-recover /tmp/qmi-lte-recover.lock /tmp/lte.log
+lte_state '"connected"' true
+out=$(recover status)
+case "$out" in *"device=present bearer=connected interface=lte up=yes dynamic_up=yes address=10.9.8.7 failures=0"*) ok "qmi-lte-recover status: healthy line" ;; *) fail "status line wrong: $out" ;; esac
+recover check --reason test; [ "$(cat /tmp/qmi-lte-recover/failures)" = 0 ] && [ ! -e /tmp/lte.log ] && ok "qmi-lte-recover check: healthy resets the failure count, no action" || fail "healthy check acted"
+lte_state '"disconnected"' false
+recover check --reason test; rc=$?
+[ "$(cat /tmp/qmi-lte-recover/failures)" = 1 ] && [ $rc -ne 0 ] && ! grep -q '^ifdown' /tmp/lte.log && grep -q 'structural check failed 1/2 (reason=test)' /tmp/lte.log \
+	&& ok "qmi-lte-recover check: first failure is only counted (threshold 2)" || fail "first failed check wrong: $(cat /tmp/lte.log)"
+recover check --reason test
+grep -q 'structural check failed 2/2' /tmp/lte.log && grep -q 'starting LTE recovery (reason=test)' /tmp/lte.log && grep -qx 'ifdown lte' /tmp/lte.log && grep -qx 'ifup lte' /tmp/lte.log \
+	&& grep -q 'interface cycle failed; escalating to USB re-enumeration' /tmp/lte.log && grep -q 'cannot discover USB parent for /dev/null' /tmp/lte.log \
+	&& ok "qmi-lte-recover check: second failure cycles the interface, then escalates to USB re-enumeration (device from wrt_lte)" || fail "recovery sequence wrong: $(cat /tmp/lte.log)"
+rm -f /tmp/lte.log
+now=$(cut -d. -f1 /proc/uptime); echo $((now - 10)) > /tmp/qmi-lte-recover/last_attempt
+recover check --reason test
+grep -q 'recovery suppressed by cooldown' /tmp/lte.log && ! grep -q '^ifdown' /tmp/lte.log && ok "qmi-lte-recover: the cooldown suppresses a second recovery" || fail "cooldown not honoured: $(cat /tmp/lte.log)"
+rm -rf /tmp/qmi-lte-recover /tmp/lte.log
+lte_conf "	option verify_attempts '1'
+	option fail_threshold '1'
+"
+recover check --reason test
+grep -q 'structural check failed 1/1' /tmp/lte.log && grep -qx 'ifdown lte' /tmp/lte.log && ok "qmi-lte-recover: fail_threshold comes from wrt_lte" || fail "threshold option ignored: $(cat /tmp/lte.log)"
+printf '#!/bin/sh\necho "ip $*" >> /tmp/lte.log\n' > $STUBS/ip
+
+# qmi-bearer-reset: configuration from wrt_lte, once per boot
+mkdir -p /var/run; rm -f /var/run/qmi-bearer-reset.done /tmp/lte.log /etc/config/wrt_lte
+cp /templates/lte-qmi/qmi-bearer-reset.init /etc/init.d/qmi-bearer-reset; chmod 755 /etc/init.d/qmi-bearer-reset
+PATH=$STUBS:$PATH /etc/init.d/qmi-bearer-reset start
+[ ! -e /tmp/lte.log ] && [ ! -e /var/run/qmi-bearer-reset.done ] && ok "qmi-bearer-reset: nothing without wrt_lte" || fail "qmi-bearer-reset acted without config"
+lte_conf ""
+PATH=$STUBS:$PATH /etc/init.d/qmi-bearer-reset start
+grep -q 'found /dev/null but could not discover its USB parent' /tmp/lte.log && [ -e /var/run/qmi-bearer-reset.done ] && ok "qmi-bearer-reset: device taken from wrt_lte, stamp written" || fail "qmi-bearer-reset wrong: $(cat /tmp/lte.log 2>/dev/null)"
+rm -f /tmp/lte.log
+PATH=$STUBS:$PATH /etc/init.d/qmi-bearer-reset start
+[ ! -e /tmp/lte.log ] && ok "qmi-bearer-reset: runs once per boot" || fail "qmi-bearer-reset ran twice"
+rm -f /etc/init.d/qmi-bearer-reset /var/run/qmi-bearer-reset.done /etc/config/wrt_lte
+
+# mwan3.user (rendered by the bundle) calls the uplink helpers on the right events only
+mkdir -p /usr/local/sbin
+for h in wrt-ts-reconnect qmi-lte-recover; do printf '#!/bin/sh\necho "%s $*" >> /tmp/lte.log\n' "$h" > /usr/local/sbin/$h; chmod 755 /usr/local/sbin/$h; done
+hook() { rm -f /tmp/lte.log; env -i ACTION="$1" INTERFACE="$2" DEVICE=x /bin/sh /tmp/mwan3.user.bundle; sleep 1; cat /tmp/lte.log 2>/dev/null; }
+[ "$(hook disconnected wan)" = "wrt-ts-reconnect wan:disconnected" ] && [ "$(hook connected wan)" = "wrt-ts-reconnect wan:connected" ] \
+	&& ok "mwan3.user: wan events reconnect tailscaled (empty environment, PATH set by the hook)" || fail "wan events wrong: $(hook disconnected wan)"
+out=$(hook disconnected lte)
+case "$out" in *"qmi-lte-recover check --reason mwan3-disconnected"*"wrt-ts-reconnect lte:disconnected"*|*"wrt-ts-reconnect lte:disconnected"*"qmi-lte-recover check --reason mwan3-disconnected"*) ok "mwan3.user: lte disconnected asks the LTE recovery and reconnects tailscaled" ;; *) fail "lte disconnected wrong: $out" ;; esac
+[ -z "$(hook connected lte)" ] && [ -z "$(hook ifup wan)" ] && [ -z "$(hook connected other)" ] && ok "mwan3.user: lte connected, ifup and unknown interfaces do nothing" || fail "unexpected hook action"
+rm -f /usr/local/sbin/wrt-ts-reconnect /usr/local/sbin/qmi-lte-recover
+
+# wrt-ts-reconnect: rate limit with one trailing run; no-op without tailscaled
+rm -f $STUBS/sleep   # the rate limit needs real time
+for c in tailscale pidof; do printf '#!/bin/sh\necho "%s $*" >> /tmp/lte.log\n' "$c" > $STUBS/$c; chmod 755 $STUBS/$c; done
+printf '#!/bin/sh\nexit 1\n' > $STUBS/pidof.no; printf '#!/bin/sh\nexit 0\n' > $STUBS/pidof; chmod 755 $STUBS/pidof $STUBS/pidof.no
+printf '#!/bin/sh\necho "xray-ts $*" >> /tmp/lte.log\n' > /etc/init.d/xray-ts; chmod 755 /etc/init.d/xray-ts
+reconnect() { PATH=$STUBS:$PATH WRT_TS_DELAY=0 WRT_TS_MIN_INTERVAL=3 sh /templates/lte-qmi/wrt-ts-reconnect "$1"; }
+rm -f /tmp/lte.log /tmp/wrt-ts-reconnect.*
+reconnect a; sleep 1
+[ "$(grep -c 'tailscale debug rebind' /tmp/lte.log)" = 1 ] && grep -qx 'xray-ts restart' /tmp/lte.log && ok "wrt-ts-reconnect: first event rebinds and restarts xray-ts" || fail "first reconnect wrong: $(cat /tmp/lte.log)"
+reconnect b; reconnect c; sleep 1
+grep -q 'b rate-limited, trailing run in' /tmp/lte.log && grep -q 'c folded into pending run' /tmp/lte.log && [ "$(grep -c 'tailscale debug rebind' /tmp/lte.log)" = 1 ] \
+	&& ok "wrt-ts-reconnect: events inside the window are rate limited and folded" || fail "rate limit wrong: $(cat /tmp/lte.log)"
+sleep 5
+[ "$(grep -c 'tailscale debug rebind' /tmp/lte.log)" = 2 ] && [ "$(grep -c '^xray-ts restart' /tmp/lte.log)" = 2 ] && ok "wrt-ts-reconnect: one trailing run at the end of the window" || fail "trailing run wrong: $(cat /tmp/lte.log)"
+cp $STUBS/pidof.no $STUBS/pidof; rm -f /tmp/lte.log /tmp/wrt-ts-reconnect.*
+reconnect d; sleep 1
+! grep -q 'rebind' /tmp/lte.log 2>/dev/null && ok "wrt-ts-reconnect: does nothing without tailscaled" || fail "reconnect ran without tailscaled"
+rm -f /etc/init.d/xray-ts /tmp/wrt-ts-reconnect.* /tmp/lte.log; rm -rf $STUBS /tmp/lte-ubus
+
 echo
 [ "$fails" -eq 0 ] && echo "image tests: all passed" || { echo "image tests: $fails FAILED"; exit 1; }

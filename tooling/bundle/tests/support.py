@@ -33,6 +33,12 @@ def golden_spec():
         return json.load(f)
 
 
+def lte_spec():
+    """The lab2-like spec: QMI modem, mwan3 failover, ts-exit priorities, ip rules, pinned routes."""
+    with open(os.path.join(TESTDATA, "spec-lte.json")) as f:
+        return json.load(f)
+
+
 def minimal_spec():
     with open(os.path.join(TESTDATA, "spec-minimal.json")) as f:
         return json.load(f)

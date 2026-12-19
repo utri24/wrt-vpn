@@ -1,0 +1,6 @@
+# Written by the bundle (section modem, proto qmi). Read by qmi-bearer-reset,
+# qmi-lte-watchdog, qmi-lte-recover and the netdev rename hotplug; see
+# tooling/templates/lte-qmi/README.md for the optional tuning options.
+config lte 'main'
+	option interface '@INTERFACE@'
+	option device '@DEVICE@'

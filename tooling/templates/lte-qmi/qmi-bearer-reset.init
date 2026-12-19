@@ -1,0 +1,60 @@
+#!/bin/sh /etc/rc.common
+# Clears a bearer that the modem retained (autoconnect) before netifd starts QMI, by
+# re-enumerating the modem on USB. Boot workaround for a modem that comes up with a
+# stale data session and then refuses the first `uqmi --start-network`.
+#
+# Configuration: /etc/config/wrt_lte (section main, option device: the QMI control
+# device, /dev/cdc-wdmN), written by the bundle. Without it this script does nothing.
+#
+# `start` runs at most once per boot (stamp in /var/run). On the first boot after the
+# service was enabled by a bundle, rc has no link for it yet, so wrt-vpn-services runs it
+# at the end of boot; later boots run it at START=18, before netifd starts QMI.
+
+START=18
+STOP=91
+
+STAMP=/var/run/qmi-bearer-reset.done
+WAIT_SECS=60
+
+start() {
+	local dev name waited=0 device_path usb_id
+
+	[ -e "$STAMP" ] && return 0
+	dev=$(uci -q get wrt_lte.main.device)
+	[ -n "$dev" ] || return 0
+	: > "$STAMP"
+	name=${dev##*/}
+
+	while [ "$waited" -lt "$WAIT_SECS" ] && [ ! -c "$dev" ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+
+	if [ ! -c "$dev" ]; then
+		logger -t qmi-bearer-reset "timeout waiting ${WAIT_SECS}s for $dev; continuing boot"
+		return 0
+	fi
+
+	device_path="$(readlink -f "/sys/class/usbmisc/$name/device" 2>/dev/null)"
+	usb_id="$(basename "$(dirname "$device_path")")"
+	if [ -z "$device_path" ] || [ ! -e "/sys/bus/usb/devices/$usb_id" ]; then
+		logger -t qmi-bearer-reset "found $dev but could not discover its USB parent; continuing boot"
+		return 0
+	fi
+
+	logger -t qmi-bearer-reset "found $dev after ${waited}s; re-enumerating USB modem $usb_id"
+	echo "$usb_id" > /sys/bus/usb/drivers/usb/unbind || return 0
+	sleep 5
+	echo "$usb_id" > /sys/bus/usb/drivers/usb/bind || return 0
+	waited=0
+	while [ "$waited" -lt "$WAIT_SECS" ] && [ ! -c "$dev" ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+	if [ -c "$dev" ]; then
+		sleep 10
+		logger -t qmi-bearer-reset "USB modem re-enumerated; netifd may start QMI"
+	else
+		logger -t qmi-bearer-reset "USB modem did not return within ${WAIT_SECS}s"
+	fi
+}

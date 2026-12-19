@@ -75,6 +75,7 @@ bad_paths() {
 		ok[n++] = "^etc/nftables\\.d/" seg "\\.nft$"
 		ok[n++] = "^etc/tailscale/" seg "$"
 		ok[n++] = "^etc/crontabs/root$"
+		ok[n++] = "^etc/mwan3\\.user$"
 		ok[n++] = "^etc/wrt-vpn/(enabled-services|bundle-info|root-password-hash|bundle-files)$"
 	}
 	{

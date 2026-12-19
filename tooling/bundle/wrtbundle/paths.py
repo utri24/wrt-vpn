@@ -28,6 +28,7 @@ ALLOWED_PATTERNS = [
     r"^etc/nftables\.d/@SEG@\.nft$",
     r"^etc/tailscale/@SEG@$",
     r"^etc/crontabs/root$",
+    r"^etc/mwan3\.user$",
     r"^etc/wrt-vpn/(enabled-services|bundle-info|root-password-hash|bundle-files)$",
 ]
 _COMPILED = [re.compile(p.replace("@SEG@", SEG)) for p in ALLOWED_PATTERNS]

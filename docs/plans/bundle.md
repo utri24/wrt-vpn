@@ -96,7 +96,7 @@ Allowed member paths (the apply script refuses anything else): `/etc/config/*`,
 only), `/etc/ssh/utri-control/*`, `/etc/ssh/wrt-utri-socks/*`, `/etc/xray/*`,
 `/etc/xray-ts/*`, `/etc/wrt-priority.json`, `/etc/wrt-priority/*`, `/etc/wrt-endpoint/*`,
 `/etc/wrt-capture.conf`, `/etc/wrt-dns.json`, `/etc/utri-socks.conf`,
-`/etc/wrt-ts-exit.conf`, `/etc/wrt-linkmon.conf`, `/etc/nftables.d/*.nft`,
+`/etc/wrt-ts-exit.conf`, `/etc/wrt-linkmon.conf`, `/etc/mwan3.user`, `/etc/nftables.d/*.nft`,
 `/etc/tailscale/*` (identity carry-over or the auth key file), `/etc/crontabs/root`,
 `/etc/wrt-vpn/enabled-services`, `/etc/wrt-vpn/bundle-info`,
 `/etc/wrt-vpn/root-password-hash`, `/etc/wrt-vpn/bundle-files`. Nothing else under `/etc/wrt-vpn/` (the image owns

@@ -12,7 +12,8 @@ import os
 import re
 
 from . import BundleError, paths
-from .spec import Secrets, path_order, services, sta_entries, sta_network
+from .spec import (Secrets, modem_iface, modem_proto, mwan3_members, path_order, services, sta_entries,
+                   sta_network)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(os.path.dirname(HERE), "templates")
@@ -106,6 +107,10 @@ class Out:
 
 # ---------------------------------------------------------------------- UCI
 
+def dns_lines(servers):
+    return "".join(lst("dns", d) for d in servers)
+
+
 def render_network(spec, sec):
     lan = spec["lan"]
     wan = spec.get("wan", {"proto": "dhcp"})
@@ -121,6 +126,9 @@ def render_network(spec, sec):
         body += opt("ipv6", "0")
     if "metric" in wan:
         body += opt("metric", wan["metric"])
+    if "peerdns" in wan:
+        body += opt("peerdns", "1" if wan["peerdns"] else "0")
+    body += dns_lines(wan.get("dns", []))
     wan_block = section("interface", "wan", body)
     modem_block = ""
     modem = spec.get("modem")
@@ -129,23 +137,53 @@ def render_network(spec, sec):
         if modem["proto"] == "qmi":
             if "apn_file" in modem:
                 body += opt("apn", sec.read("modem.apn_file", modem["apn_file"], "word"))
-            body += opt("auth", "none") + opt("pdptype", "ipv4")
+            if "username_file" in modem:
+                body += opt("auth", modem.get("auth", "both"))
+                body += opt("username", sec.read("modem.username_file", modem["username_file"], "word"))
+                body += opt("password", sec.read("modem.password_file", modem["password_file"], "word"))
+            else:
+                body += opt("auth", "none")
+            body += opt("pdptype", "ipv4")
+            if "pin_file" in modem:
+                body += opt("pincode", sec.read("modem.pin_file", modem["pin_file"], "pin"))
         if "metric" in modem:
             body += opt("metric", modem["metric"])
-        modem_block = section("interface", "modem", body)
+        if "peerdns" in modem:
+            body += opt("peerdns", "1" if modem["peerdns"] else "0")
+        if "delegate" in modem:
+            body += opt("delegate", "1" if modem["delegate"] else "0")
+        body += dns_lines(modem.get("dns", []))
+        modem_block = section("interface", modem_iface(spec), body)
     for _band, _i, sta in sta_entries(spec):
-        modem_block += section("interface", sta_network(sta),
-                               opt("proto", "dhcp") + opt("metric", sta.get("metric", 300)))
+        body = opt("proto", "dhcp") + opt("metric", sta.get("metric", 300))
+        if not sta.get("defaultroute", True):
+            body += opt("defaultroute", "0")
+        if "peerdns" in sta:
+            body += opt("peerdns", "1" if sta["peerdns"] else "0")
+        modem_block += section("interface", sta_network(sta), body)
     routes = ""
     for i, r in enumerate(lan.get("routes", [])):
-        routes += section("route", "lan_route%d" % i,
-                          opt("interface", "lan") + opt("target", r["target"]) +
-                          opt("netmask", r["netmask"]) + opt("gateway", r["gateway"]))
+        body = (opt("interface", r.get("interface", "lan")) + opt("target", r["target"]) +
+                opt("netmask", r["netmask"]) + opt("gateway", r["gateway"]))
+        for k in ("metric", "table"):
+            if k in r:
+                body += opt(k, r[k])
+        routes += section("route", "lan_route%d" % i, body)
+    for i, r in enumerate(spec.get("ip_rules", [])):
+        body = ""
+        for k in ("src", "dest", "mark"):
+            if k in r:
+                body += opt(k, r[k])
+        body += opt("lookup", r["lookup"])
+        if "priority" in r:
+            body += opt("priority", r["priority"])
+        routes += section("rule", "ip_rule%d" % i, body)
     text = tpl(("uci", "network"), {
         "LAN_PORTS": ports, "LAN_IPADDR": lan["ipaddr"], "LAN_NETMASK": lan["netmask"],
         "WAN_BLOCK": "\n" + blocks + wan_block + "\n", "MODEM_BLOCK": modem_block + ("\n" if modem_block else ""),
         "ROUTES_BLOCK": routes})
-    has_secret = wan["proto"] == "pppoe" or "apn_file" in (spec.get("modem") or {})
+    has_secret = wan["proto"] == "pppoe" or any(
+        k in (spec.get("modem") or {}) for k in ("apn_file", "pin_file", "username_file", "password_file"))
     return tidy(text), (0o600 if has_secret else 0o644)
 
 
@@ -218,7 +256,7 @@ def wan_egress(spec):
 def render_firewall(spec, svc):
     nets = lst("network", "wan")
     if "modem" in spec:
-        nets += lst("network", "modem")
+        nets += lst("network", modem_iface(spec))
     for _band, _i, sta in sta_entries(spec):
         nets += lst("network", sta_network(sta))
     extra = ""
@@ -237,15 +275,68 @@ def render_firewall(spec, svc):
                              opt("path", "/usr/local/sbin/wrt-endpoint-nft-sync") + opt("fw4_compatible", "1"))
     for r in spec.get("firewall_rules", []):
         body = opt("name", r["name"]) + opt("src", r["src"])
-        for k in ("src_ip", "dest_ip"):
-            if k in r:
-                body += opt(k, r[k])
+        if isinstance(r.get("src_ip"), list):
+            body += "".join(lst("src_ip", ip) for ip in r["src_ip"])
+        elif "src_ip" in r:
+            body += opt("src_ip", r["src_ip"])
+        if "dest_ip" in r:
+            body += opt("dest_ip", r["dest_ip"])
         body += opt("proto", r["proto"])
         if "dest_port" in r:
             body += opt("dest_port", r["dest_port"])
         body += opt("target", r["target"]) + opt("family", r.get("family", "ipv4"))
         extra += section("rule", None, body)
     return tidy(tpl(("uci", "firewall"), {"WAN_NETWORKS": nets, "EXTRA_BLOCK": "\n" + extra if extra else ""}))
+
+
+def render_mwan3(spec):
+    mw = spec["mwan3"]
+    blocks = ""
+    for it in mw["interfaces"]:
+        body = opt("enabled", "1") + opt("family", "ipv4")
+        for k in ("reliability", "count", "timeout", "interval", "down", "up"):
+            if k in it:
+                body += opt(k, it[k])
+        body += "".join(lst("track_ip", ip) for ip in it["trackers"])
+        blocks += section("interface", it["name"], body)
+    for m in mwan3_members(spec):
+        blocks += section("member", m["name"], opt("interface", m["interface"]) + opt("metric", m["metric"]) +
+                          opt("weight", m["weight"]))
+    for p in mw["policies"]:
+        body = "".join(lst("use_member", m) for m in p["members"])
+        if "last_resort" in p:
+            body += opt("last_resort", p["last_resort"])
+        blocks += section("policy", p["name"], body)
+    for i, r in enumerate(mw["rules"]):
+        blocks += section("rule", "rule%d" % i, opt("dest_ip", r["dest_ip"]) + opt("use_policy", r["policy"]) +
+                          opt("family", "ipv4"))
+    mask = opt("mmx_mask", mw["mmx_mask"]) if "mmx_mask" in mw else ""
+    return tidy(tpl(("uci", "mwan3"), {"MMX_MASK": mask, "MWAN3_BLOCKS": "\n" + blocks}))
+
+
+def render_mwan3_user(spec):
+    """The mwan3.user hook: reconnect tailscaled after an uplink event of an mwan3 interface.
+    The modem interface reacts to `disconnected` only (as the fleet's tested hook did: the
+    wired uplink's own event covers the switch back) and, for QMI, asks the LTE recovery."""
+    modem = modem_iface(spec)
+    events = ""
+    for it in spec["mwan3"]["interfaces"]:
+        n = it["name"]
+        if n == modem:
+            events += '\t%s:disconnected)\n' % n
+            if modem_proto(spec) == "qmi":
+                events += ('\t\t# reachability is only a hint: the helper itself requires a missing bearer or address\n'
+                           '\t\t( /usr/local/sbin/qmi-lte-recover check --reason mwan3-disconnected ) >/dev/null 2>&1 &\n')
+        else:
+            events += '\t%s:connected|%s:disconnected)\n' % (n, n)
+        events += '\t\t/usr/local/sbin/wrt-ts-reconnect "$INTERFACE:$ACTION" >/dev/null 2>&1\n\t\t;;\n'
+    return tpl(("conf", "mwan3.user"), {"EVENTS": events.rstrip("\n")})
+
+
+def render_ts_exit_conf(ts_exit):
+    names = ("p_tailnet", "p_marked", "p_unreach", "p_skip", "skip_target")
+    values = "\n".join("%s=%d" % (k.upper(), ts_exit[k]) for k in names if k in ts_exit)
+    return tpl(("conf", "wrt-ts-exit.conf"), {"VALUES": values})
 
 
 def render_tailscale(spec):
@@ -404,6 +495,11 @@ def build_members(spec, secrets_dir, carry_over=None):
         "RELAY_USER": rel["remote_user"], "RELAY_REMOTE_PORT": rel["remote_port"]}))
     if "wifi" in spec:
         out.add("etc/config/wireless", render_wireless(spec, sec), 0o600)
+    if modem_proto(spec) == "qmi":
+        out.add("etc/config/wrt_lte", tpl(("uci", "wrt_lte"), {"INTERFACE": modem_iface(spec), "DEVICE": spec["modem"]["device"]}))
+    if "mwan3" in spec:
+        out.add("etc/config/mwan3", render_mwan3(spec))
+        out.add("etc/mwan3.user", render_mwan3_user(spec))
     if "tailscale" in spec:
         out.add("etc/config/tailscale", render_tailscale(spec))
 
@@ -449,6 +545,8 @@ def build_members(spec, secrets_dir, carry_over=None):
             out.add("etc/nftables.d/10-tailscale-force-derp.nft", tpl(("nft", "force-derp.nft"), {"PORT": ts.get("port", 41641), "WAN_DEV": wan_egress(spec)}))
         if "exit_node" in ts:
             out.add("etc/crontabs/root", _read("conf", "crontab-ts-exit"), 0o600)
+        if "ts_exit" in ts:
+            out.add("etc/wrt-ts-exit.conf", render_ts_exit_conf(ts["ts_exit"]))
     if "dns" in spec:
         out.add("etc/wrt-dns.json", dump_json(dns_config(spec)))
     for item in spec.get("extra_nft", []):
