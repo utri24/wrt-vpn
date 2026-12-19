@@ -29,7 +29,21 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: bundle builder tests
+      - name: install the pinned Xray (checks the rendered configs with the real binary)
+        env:
+          XRAY_VERSION: v26.11.9
+          # SHA2-256 from the release's Xray-linux-64.zip.dgst
+          XRAY_SHA256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/xray"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/xray.zip" "https://github.com/XTLS/Xray-core/releases/download/$XRAY_VERSION/Xray-linux-64.zip"
+          echo "$XRAY_SHA256  $dir/xray.zip" | sha256sum -c -
+          unzip -q "$dir/xray.zip" xray -d "$dir"
+          "$dir/xray" version | head -1
+          echo "WRT_XRAY_BIN=$dir/xray" >> "$GITHUB_ENV"
+      - name: bundle builder tests (incl. xray run -test on the rendered configs)
         run: python3 -m unittest discover -s tooling/bundle/tests -v
       - name: public scan
         run: sh tooling/bin/public-scan
