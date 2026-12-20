@@ -66,6 +66,24 @@ the same overlay and package list (`build-image --target malta`), boots it under
 `wrt-vpn-services`, a native bundle restore and the confirm timer on the real rc loop.
 Approach, stages and limits: [tests/qemu/README.md](tests/qemu/README.md).
 
+### On-site LuCI restore check
+
+This check needs an operator physically at a lab router; the automated tests do
+not exercise LuCI's upload and reboot flow. Use a disposable lab configuration
+and a tested recovery path, and record the image and bundle versions.
+
+1. Connect locally to LuCI, make a backup of the current lab configuration,
+   and prepare a validated lab bundle for that router. Keep both files private.
+2. In LuCI, upload the bundle with **System → Backup / Flash Firmware → Restore
+   backup**. Confirm that LuCI accepts it and the router reboots. Reconnect using
+   the management details in the bundle.
+3. Check that the restored router identity and configuration match the bundle,
+   the listed services are enabled and running, and unlisted image services are
+   disabled. Check the system log for restore and service startup errors.
+4. Verify both configured management paths independently, then perform the
+   fleet's full homepage, direct-WAN control and egress acceptance checks. Record
+   the outcome and restore the lab's previous configuration when finished.
+
 Migration for existing routers (the bundle writes both): `/etc/utri-socks.conf`
 must set `UTRI_HOST` (the init has no default and refuses to start without it), and
 every `reverse_ssh` relay section needs `option route 'wan'` or `'tailscale'`.

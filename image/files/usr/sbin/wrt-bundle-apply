@@ -258,7 +258,7 @@ make_backup() {
 
 # restore_backup <tgz>: idempotent; resumes from restore.journal after a reboot.
 restore_backup() {
-	local b="$1" p
+	local b="$1" p recovered_tmp
 	valid_backup_path "$b" && [ -f "$b" ] || { log "restore: backup missing or invalid"; return 1; }
 	put_marker "$RESTORE_JOURNAL" "$b" || { log "restore: cannot write restore.journal; nothing changed"; return 1; }
 	tar -xzf "$b" -C / 2>/dev/null || { log "restore: extracting $b failed"; return 1; }
@@ -278,6 +278,18 @@ restore_backup() {
 			if grep -qx "$p" "${b%.tgz}.links"; then "/etc/init.d/$p" enabled || "/etc/init.d/$p" enable
 			else ! "/etc/init.d/$p" enabled || "/etc/init.d/$p" disable; fi
 		done
+	fi
+	# A legacy state has no managed list. The rc loop may already have taken
+	# its link snapshot, so expose only the restored image services for this
+	# boot. Never turn this into a persistent managed list.
+	if [ "$ACTION" = boot ] && [ ! -e "$W/enabled-services" ] && [ -f "${b%.tgz}.links" ]; then
+		recovered_tmp=$(mktemp /tmp/wrt-vpn-recovered.XXXXXX) || return 1
+		for p in $OURS; do
+			if grep -qxF "$p" "${b%.tgz}.links"; then
+				printf '%s\n' "$p" >> "$recovered_tmp" || { rm -f "$recovered_tmp"; return 1; }
+			fi
+		done
+		mv "$recovered_tmp" /tmp/wrt-vpn-recovered-services || { rm -f "$recovered_tmp"; return 1; }
 	fi
 	rm -f "$PENDING"
 	sync
@@ -348,6 +360,7 @@ start_timer() {
 do_boot() {
 	mkdir -p "$W"
 	lock_retry || return 1
+	rm -f /tmp/wrt-vpn-recovered-services
 	recover
 	rc=$?
 	unlock

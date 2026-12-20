@@ -436,6 +436,28 @@ sh "$APPLY" --rollback >/dev/null 2>&1
 ! /etc/init.d/reverse_ssh enabled && ok "rollback of the first apply disables the links the bundle had enabled" || fail "link survived the rollback"
 rm -f /etc/init.d/reverse_ssh /etc/rc.d/*reverse_ssh /tmp/run.*
 
+# A restore of pre-list state can recreate links after rc took its snapshot.
+reset_bundle_state
+mkfake reverse_ssh 99; mkfake utri-socks 98; mkfake svc-foreign 50
+/etc/init.d/reverse_ssh enable; /etc/init.d/utri-socks enable
+rm -f /tmp/order /tmp/run.* /tmp/wrt-vpn-recovered-services
+apply --force-router "$FX/a1.tgz"
+bk=$(sed -n 's/^backup=//p' /etc/wrt-vpn/confirm.pending)
+printf 'svc-foreign\n' >> "${bk%.tgz}.links"
+/etc/init.d/reverse_ssh disable; /etc/init.d/utri-socks disable
+touch /tmp/run.utri-socks
+printf 'backup=%s\n' "$bk" > /etc/wrt-vpn/restore.journal
+run_early
+[ ! -e /etc/wrt-vpn/enabled-services ] && grep -qx reverse_ssh /tmp/wrt-vpn-recovered-services && ! grep -qx svc-foreign /tmp/wrt-vpn-recovered-services \
+	&& ok "legacy boot recovery exposes only restored image services" || fail "legacy recovery list wrong"
+/etc/init.d/wrt-vpn-services start >/dev/null 2>&1
+grep -qx reverse_ssh /tmp/order && ! grep -qx utri-socks /tmp/order && ! grep -qx svc-foreign /tmp/order && [ ! -e /tmp/wrt-vpn-recovered-services ] && [ ! -e /etc/wrt-vpn/enabled-services ] \
+	&& ok "legacy recovery starts missing service once without managing later boots" || fail "legacy recovery service startup wrong"
+rm -f /tmp/order
+/etc/init.d/wrt-vpn-services start >/dev/null 2>&1
+[ ! -e /tmp/order ] && ok "legacy recovery list is consumed" || fail "legacy list reused"
+rm -f /etc/init.d/reverse_ssh /etc/init.d/utri-socks /etc/init.d/svc-foreign /etc/rc.d/*reverse_ssh /etc/rc.d/*utri-socks /etc/rc.d/*svc-foreign /tmp/run.*
+
 # native restore (sysupgrade -f / LuCI restore = plain extract), then the common boot
 reset_bundle_state
 rm -f /tmp/order /tmp/run.*
