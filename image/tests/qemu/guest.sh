@@ -95,7 +95,7 @@ phase_repaired() {
 	for s in qmi-bearer-reset mwan3; do
 		cp "/etc/init.d/$s" "$FX/$s.real"
 		[ "$s" = qmi-bearer-reset ] && n=18 || n=19
-		printf '#!/bin/sh /etc/rc.common\nSTART=%s\nstart() { echo %s >> /tmp/qemu-early-order; }\n' "$n" "$s" > "/etc/init.d/$s"
+		printf '#!/bin/sh /etc/rc.common\nSTART=%s\n%s\nstart() { echo %s >> /tmp/qemu-early-order; }\n' "$n" "$(sed -n '/^STOP=/p' "$FX/$s.real")" "$s" > "/etc/init.d/$s"
 		chmod 755 "/etc/init.d/$s"
 		/etc/init.d/"$s" disable
 	done
