@@ -245,8 +245,9 @@ contracts of other routers), relay port from inventory, tailscaled port 41651 wi
   hand-made bundle; this is the first-apply case), reboot, confirm;
   verify relay through the relay itself (`ssh lab3-relay` 64 KiB), WAN-side SSH, and the
   service checks of the image plan; then one unconfirmed apply to test the automatic
-  restore. Then lab1 commissioning with `wrt-upgrade` (clean, `-n -f`). The on-site LuCI
-  restore is tested the first time someone is at a lab router (not remote-testable).
+  restore. Then lab1 commissioning with `wrt-upgrade` (clean, `-n -f`). The [LuCI restore check](../../image/README.md#luci-restore-check)
+  also covers a repeat restore on a commissioned lab router over SSH. First
+  commissioning through LuCI still calls for local access.
 
 ## Risks / open questions
 

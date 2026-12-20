@@ -66,13 +66,18 @@ the same overlay and package list (`build-image --target malta`), boots it under
 `wrt-vpn-services`, a native bundle restore and the confirm timer on the real rc loop.
 Approach, stages and limits: [tests/qemu/README.md](tests/qemu/README.md).
 
-### On-site LuCI restore check
+### LuCI restore check
 
-This check needs an operator physically at a lab router; the automated tests do
-not exercise LuCI's upload and reboot flow. Use a disposable lab configuration
-and a tested recovery path, and record the image and bundle versions.
+For first commissioning, keep an operator on site. For a repeat restore on a
+commissioned lab router, the real LuCI upload and reboot flow can also be
+tested over an SSH tunnel to loopback HTTP. Keep LuCI private. Native restore
+has no target check or automatic rollback. Only use the remote procedure
+when the operator accepts the risk of losing access and can recover the device.
+Verify the target, back up live settings, carry over the current identity and
+compare the rendered network, firewall and SSH settings with the live ones.
+Check that early boot restores the WAN SSH rule before relying on it.
 
-1. Connect locally to LuCI, make a backup of the current lab configuration,
+1. Connect locally or through the tunnel to LuCI, make a backup of the current lab configuration,
    and prepare a validated lab bundle for that router. Keep both files private.
 2. In LuCI, upload the bundle with **System → Backup / Flash Firmware → Restore
    backup**. Confirm that LuCI accepts it and the router reboots. Reconnect using
@@ -83,6 +88,16 @@ and a tested recovery path, and record the image and bundle versions.
 4. Verify both configured management paths independently, then perform the
    fleet's full homepage, direct-WAN control and egress acceptance checks. Record
    the outcome and restore the lab's previous configuration when finished.
+
+**Lab result, 2026-12-20 (#25).** On a commissioned Mi Router 3G running
+`g5ba2b770`, the browser accepted an identity-preserving bundle built with
+`97df4e9` from the existing `img-0.2.2` spec. The uploaded archive hash was
+verified before confirmation. After reboot, WAN SSH returned with the same
+host keys, bundle metadata matched, the relay and tailnet returned, both
+uplinks were tracked and the exit default was present. A full homepage loaded
+through the proxy and the direct control failed during TLS. This tested the
+LuCI flow remotely on existing settings. Factory-state commissioning and
+physical recovery were outside this run.
 
 Migration for existing routers (the bundle writes both): `/etc/utri-socks.conf`
 must set `UTRI_HOST` (the init has no default and refuses to start without it), and
