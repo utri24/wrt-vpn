@@ -166,12 +166,18 @@ class XrayConfig(support.Workdir):
 
 
 class Files(support.Workdir):
+    def test_compat_version_only_for_image_dsa_layout(self):
+        for key, value in [("wan.device", "eth0"), ("lan.ports", ["eth1"])]:
+            spec = mutated(support.golden_spec(), (key, value))
+            self.assertNotIn(b"compat_version", self.build(spec).files["etc/config/system"][0])
+
     def test_uci_values(self):
         f = {n: d.decode() for n, (d, m) in self.build().files.items() if n.startswith("etc/config/")}
         self.assertIn("option macaddr '02:00:00:00:00:01'", f["etc/config/network"])
         self.assertIn("option ipaddr '192.168.77.1'", f["etc/config/network"])
         self.assertEqual(f["etc/config/dhcp"].count("config host"), 2)
         self.assertIn("option serversfile '/tmp/encrypted-dns.servers'", f["etc/config/dhcp"])
+        self.assertIn("option compat_version '1.1'", f["etc/config/system"])
         self.assertIn("option timezone 'MSK-3'", f["etc/config/system"])
         self.assertNotIn("wrt_vpn_wan_ssh", f["etc/config/firewall"])
         self.assertNotIn("dest_port '22'", f["etc/config/firewall"])

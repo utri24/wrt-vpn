@@ -118,3 +118,15 @@ secrets never in output, the path list shared with `wrt-bundle-apply`, carry-ove
 `collect-identity` (with a fake `ssh`). Fake secrets are created by `testdata/make-secrets` at
 run time; none is committed. `image/tests/run-tests` applies a golden bundle in an OpenWrt
 rootfs container.
+
+### Settings-kept upgrades
+
+For the pinned Mi Router 3G layout (bridge ports lan1 and lan2, physical WAN
+port wan), the builder writes system compat_version 1.1. Custom port layouts
+need a separate compatibility check. Older bundles can omit this field. Before
+repairing it, verify the board name, board.json system compatibility version,
+live DSA links and matching UCI network configuration without swconfig sections.
+Back up settings and the previous image. Only for that verified layout and a
+missing field, set `uci set system.@system[0].compat_version=1.1` and commit
+system with no unrelated pending edits. Run `sysupgrade -T` on the intended
+image and stop on rejection. Never force a migration across network layouts.
