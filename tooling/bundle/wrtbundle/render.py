@@ -487,7 +487,15 @@ def build_members(spec, secrets_dir, carry_over=None):
     net, net_mode = render_network(spec, sec)
     out.add("etc/config/network", net, net_mode)
     out.add("etc/config/dhcp", render_dhcp(spec))
-    out.add("etc/config/system", tpl(("uci", "system"), {"HOSTNAME": spec["router"]["hostname"]}))
+    # The pinned Mi Router 3G image uses the MT7621 DSA layout. Replacing
+    # config/system without its compatibility marker makes sysupgrade assume
+    # swconfig (1.0). Never assert DSA compatibility for custom port layouts.
+    ports = spec["lan"].get("ports", ["lan1", "lan2"])
+    dsa = sorted(ports) == ["lan1", "lan2"] and wan_device(spec) == "wan"
+    out.add("etc/config/system", tpl(("uci", "system"), {
+        "HOSTNAME": spec["router"]["hostname"],
+        "COMPAT": "\toption compat_version '1.1'\n" if dsa else "",
+    }))
     out.add("etc/config/dropbear", _read("uci", "dropbear"))
     out.add("etc/config/firewall", render_firewall(spec, svc))
     out.add("etc/config/reverse_ssh", tpl(("uci", "reverse_ssh"), {

@@ -256,7 +256,7 @@ choose() {
         demote=1
     elif [ "$cur_sf" -ge "$FAIL_STREAK" ]; then
         demote=1
-    elif [ "$cur_c" = f ] && [ "$other_streak" = 1 ] && [ $((cur_oks * 100)) -lt $((GOOD_RATIO * cur_len)) ]; then
+    elif [ "$cur_c" = f ] && [ "$cur_len" -ge "$FLAKY_MIN_SAMPLES" ] && [ "$other_streak" = 1 ] && [ $((cur_oks * 100)) -lt $((GOOD_RATIO * cur_len)) ]; then
         # One failure only demotes a path that is already below GOOD_RATIO;
         # isolated probe losses on a healthy path must not cause flapping.
         demote=1

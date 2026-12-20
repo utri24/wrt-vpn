@@ -22,7 +22,7 @@ Decisions (priority order = `TCP_TAGS`, except `TAILNET_TAG` is moved last
 unless the tailnet peer is direct):
 
 - **Demote the current path** when (a) its last `FAIL_STREAK` (2) probes failed,
-  or (b) its last probe failed, its window ok-ratio is below `GOOD_RATIO`
+  or (b) at least `FLAKY_MIN_SAMPLES` probes ran, its last probe failed, its window ok-ratio is below `GOOD_RATIO`
   (80%), and another path has `OK_STREAK` (3) ok in a row (an isolated probe
   loss on an otherwise healthy path does not demote it; 2026-12-13 change
   after flapping on prod-b), or (c) flaky: at least `FLAKY_MIN_SAMPLES` (5) samples and ok-ratio

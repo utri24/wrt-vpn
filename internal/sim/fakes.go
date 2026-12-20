@@ -660,6 +660,22 @@ func (l *Launcher) Alive() int {
 	return len(l.alive)
 }
 
+// exited reports whether a process started by this launcher has exited.
+// Unknown PIDs may belong to an adopted process and are not classified here.
+func (l *Launcher) exited(pid int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.alive[pid]; ok {
+		return false
+	}
+	for _, start := range l.starts {
+		if start.PID == pid {
+			return true
+		}
+	}
+	return false
+}
+
 // readyCheck is the manager's listener and SOCKS5 greeting probe.
 func (w *World) readyCheck(string) error {
 	w.mu.Lock()

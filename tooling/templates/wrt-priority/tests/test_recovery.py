@@ -34,6 +34,36 @@ for i in $(seq 1 20); do echo ok > tcp-a.probe; echo ok > tcp-b.probe; choose tc
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_dec17_recovery_replay(self):
+        # #20, 23:28:49–23:32:00 UTC silence. The archived 23:33:09
+        # snapshot gives 5/10 passes with a 4-pass tail on all but UDP a
+        # (4/10, last failed). By 23:35:08 UDP a had 9/10 with a 7-pass
+        # tail. Infer five missed rounds and fill gaps between recorded
+        # switch times. No raw per-probe timestamps were retained.
+        for proto, tags in [('tcp', 'a b c d e'), ('udp', 'a b c d')]:
+            with self.subTest(proto=proto):
+                result = self.run_scenario(f"""
+proto={proto}
+tags='{tags}'
+for tick in 1 2 3 4 5 6 7 8 9 10; do
+    for p in $tags; do echo ok > "$proto-$p.probe"; done
+    choose "$proto" $tags
+done
+for tick in 0 42 84 126 168; do
+    echo "$tick" > now
+    for p in $tags; do echo fail > "$proto-$p.probe"; done
+    choose "$proto" $tags
+done
+for offset in 2 19 36 56 73 90 107 123 139 155 171; do
+    echo $((191 + offset)) > now
+    for p in $tags; do echo ok > "$proto-$p.probe"; done
+    if [ "$proto" = udp ] && [ "$offset" = 56 ]; then echo fail > udp-a.probe; fi
+    choose "$proto" $tags
+done
+[ ! -f switches ] || {{ cat switches; exit 1; }}
+""")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_only_standby_recovers(self):
         result = self.run_scenario('''
 for i in 1 2 3; do echo fail > tcp-a.probe; echo fail > tcp-b.probe; choose tcp a b; done
