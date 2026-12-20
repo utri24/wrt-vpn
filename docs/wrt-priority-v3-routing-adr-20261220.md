@@ -2,6 +2,9 @@
 
 **Proposed · 2026-12-20 · IPv4 first**
 
+Use the [network failure model](network-failure-model-adr-20261220.md) to freeze
+the fault scenarios and recovery gates before comparing implementations.
+
 Coordinate uplink policy and Xray path selection in one planner. Delegate
 exit discovery, ranking and switching to Tailscale. Observe the effective
 exit and verify forwarding. Keep packet forwarding in Linux.
