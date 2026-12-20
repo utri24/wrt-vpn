@@ -22,6 +22,7 @@ on:
       - 'Makefile'
       - 'tooling/templates/xray/**'
       - 'tooling/templates/tailscale-control-proxy/**'
+      - 'tooling/templates/wrt-priority/**'
       - 'tooling/templates/wrt-priority-v2/**'
       - 'tooling/templates/tproxy-capture/**'
       - 'tooling/templates/ts-exit/**'
@@ -128,6 +129,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: test shell controller recovery
+        run: python3 -m unittest discover -s tooling/templates/wrt-priority/tests
       - name: test first-boot defaults and service owner
         run: image/tests/run-tests
 

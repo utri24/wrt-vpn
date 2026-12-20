@@ -9,8 +9,8 @@
 #   d. root password hash from /etc/wrt-vpn/root-password-hash
 #   e. startup links: enable what /etc/wrt-vpn/enabled-services lists, disable the
 #      other services of the image
-# Services whose links are created here for the first time are started by
-# wrt-vpn-services (99): rc lists links before this script runs.
+# rc snapshots links before this script runs. Newly enabled QMI reset and mwan3
+# start here before network; wrt-vpn-services (99) handles the remaining services.
 
 START=15
 STOP=1
@@ -53,6 +53,9 @@ _names() { # valid, installed service names from the list
 		name=$(printf '%s' "$name" | tr -d ' \t\r')
 		[ -n "$name" ] || continue
 		case "$name" in *[!A-Za-z0-9_.-]*) continue ;; esac
+		if [ "$LIST" = /tmp/wrt-vpn-recovered-services ]; then
+			case " $OURS " in *" $name "*) ;; *) continue ;; esac
+		fi
 		[ -x "$INITD/$name" ] && printf '%s\n' "$name"
 	done < "$LIST"
 }
@@ -63,7 +66,17 @@ _links() {
 	listed=" $(_names | tr '\n' ' ')"
 	for name in $listed; do
 		case "$name" in wrt-vpn-services|wrt-vpn-early) continue ;; esac
-		"$INITD/$name" enabled || "$INITD/$name" enable || _log "$name: enable failed"
+		if ! "$INITD/$name" enabled; then
+			"$INITD/$name" enable || { _log "$name: enable failed"; continue; }
+		fi
+		# rc captured links before journal recovery and before this script.
+		case "$name" in
+		qmi-bearer-reset|mwan3)
+			case " $EARLY_LINKS " in *" $name "*) continue ;; esac
+			[ -e "/var/run/wrt-vpn-early-$name" ] && continue
+			"$INITD/$name" start && : > "/var/run/wrt-vpn-early-$name" || _log "$name: early start failed"
+			;;
+		esac
 	done
 	for s in $OURS; do
 		[ -x "$INITD/$s" ] || continue
@@ -75,6 +88,11 @@ _links() {
 }
 
 start() {
+	local name
+	EARLY_LINKS=""
+	for name in qmi-bearer-reset mwan3; do
+		[ -x "$INITD/$name" ] && "$INITD/$name" enabled && EARLY_LINKS="$EARLY_LINKS $name"
+	done
 	mkdir -p "$W"
 	[ -x /usr/sbin/wrt-bundle-apply ] && /usr/sbin/wrt-bundle-apply --boot
 	if [ -r /usr/lib/wrt-vpn/invariants.sh ]; then
@@ -82,6 +100,7 @@ start() {
 		wrt_vpn_invariants
 	fi
 	_root_password
+	[ -r "$LIST" ] || { [ ! -r /tmp/wrt-vpn-recovered-services ] || LIST=/tmp/wrt-vpn-recovered-services; }
 	_links
 	return 0
 }

@@ -90,10 +90,26 @@ phase_repaired() {
 	ok "second boot of the bare image"
 	common_bare
 	ok "wrt-vpn-early repaired dropbear and the WAN SSH rule before dropbear and firewall started"
+	# Install harmless init stubs before the native restore. The rc loop's network
+	# sentinel was present in its snapshot, while the two service links were not.
+	for s in qmi-bearer-reset mwan3; do
+		cp "/etc/init.d/$s" "$FX/$s.real"
+		[ "$s" = qmi-bearer-reset ] && n=18 || n=19
+		printf '#!/bin/sh /etc/rc.common\nSTART=%s\n%s\nstart() { echo %s >> /tmp/qemu-early-order; }\n' "$n" "$(sed -n '/^STOP=/p' "$FX/$s.real")" "$s" > "/etc/init.d/$s"
+		chmod 755 "/etc/init.d/$s"
+		/etc/init.d/"$s" disable
+	done
+	printf '#!/bin/sh\necho before-network >> /tmp/qemu-early-order\n' > /etc/init.d/qemu-network-sentinel
+	chmod 755 /etc/init.d/qemu-network-sentinel
+	ln -sf ../init.d/qemu-network-sentinel /etc/rc.d/S19zz-qemu-network-sentinel
 }
 
 phase_restored() {
 	local s want order exp m
+	[ "$(cat /tmp/qemu-early-order 2>/dev/null | sort | tr '\n' ' ')" = "before-network mwan3 qmi-bearer-reset " ] &&
+		[ "$(tail -n 1 /tmp/qemu-early-order)" = before-network ] && ok "new QMI and mwan3 links start once before network" || fail "early boot order: $(cat /tmp/qemu-early-order 2>/dev/null | tr '\n' ' ')"
+	for s in qmi-bearer-reset mwan3; do cp "$FX/$s.real" "/etc/init.d/$s"; done
+	rm -f /etc/rc.d/S19zz-qemu-network-sentinel /etc/init.d/qemu-network-sentinel
 	[ -f "$W/bundle-info" ] && [ "$(info_get $W/bundle-info router)" = lab1 ] && ok "native restore: golden bundle-info present (router lab1)" || fail "bundle-info missing or wrong"
 	[ ! -e "$W/confirm.pending" ] && [ ! -e "$W/apply.journal" ] && [ ! -e "$W/restore.journal" ] && ok "native restore left no confirm or journal state" || fail "apply state after a native restore"
 	want=$(sed 's/#.*//' "$W/enabled-services" | tr -d '\r' | awk 'NF { print $1 }')
@@ -119,6 +135,10 @@ phase_restored() {
 	[ -z "$m" ] && [ "$n" -gt 10 ] && ok "all $n files of bundle-files are present" || fail "bundle-files missing:$m"
 	dropbear_key_only && wan_ssh_rule && ok "invariants hold after the restore (dropbear key-only, WAN SSH rule)" || fail "invariants broken after the restore"
 	[ "$(uci -q get wireless.default_radio0.ssid)" != wrt-setup ] && ok "restored wireless config untouched by the setup Wi-Fi logic" || fail "setup Wi-Fi overwrote the restored config"
+	# Remove test-only LTE entries and links before the subsequent bundle cycle.
+	sed -i '/^qmi-bearer-reset$/d; /^mwan3$/d' "$W/enabled-services"
+	/etc/init.d/qmi-bearer-reset disable
+	/etc/init.d/mwan3 disable
 }
 
 phase_staged() {

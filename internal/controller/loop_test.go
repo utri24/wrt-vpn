@@ -168,6 +168,41 @@ func TestTestRouteMismatchDisablesPath(t *testing.T) {
 	}
 }
 
+func TestTestRouteErrorDisablesProbeButAllowsListedOverride(t *testing.T) {
+	e := startEnv(t, opts{})
+	e.advance(6 * time.Second)
+	e.xr.mu.Lock()
+	e.xr.routeErrs = map[string]error{"ts-nano": errors.New("route RPC failed")}
+	e.xr.mu.Unlock()
+	before := e.pr.count("ts-nano")
+	e.xr.restart()
+	e.host.SetXrayGen("gen-2", nil)
+	e.advance(30 * time.Second)
+	if got := e.xr.get("priority-tcp"); got != "proxy-welcome" {
+		t.Fatalf("listed override not restored: %q", got)
+	}
+	if n := e.pr.count("ts-nano"); n != before {
+		t.Fatalf("failed route was probed: before=%d after=%d", before, n)
+	}
+	if st := e.pathState("tcp", "ts-nano"); st != "unavailable" {
+		t.Fatalf("failed route state=%q", st)
+	}
+	found := false
+	for _, ev := range e.events(state.KindError) {
+		found = found || strings.Contains(ev.Detail, "route RPC failed")
+	}
+	if !found {
+		t.Fatal("missing TestRoute failure event")
+	}
+	e.xr.mu.Lock()
+	delete(e.xr.routeErrs, "ts-nano")
+	e.xr.mu.Unlock()
+	e.advance(30 * time.Second)
+	if e.pathState("tcp", "ts-nano") == "unavailable" {
+		t.Fatal("path remains disabled after successful retry")
+	}
+}
+
 func TestGenChangeDuringRoundDiscards(t *testing.T) {
 	for _, mode := range []string{"xray-gen", "endpoint-push"} {
 		t.Run(mode, func(t *testing.T) {

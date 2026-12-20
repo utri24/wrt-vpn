@@ -242,6 +242,50 @@ PATH=/tmp/fakebin:$PATH tsloop
 unset WRT_TS_LOOP_INTERVAL WRT_TS_LOOP_TRIES
 rm -f /usr/sbin/tailscale /tmp/ts.* /tmp/fakebin/netstat /etc/config/tailscale
 
+# ---------------------------------------------------------- ts-exit health recovery
+mkdir -p /tmp/ts-health-bin /var/run
+cat > /tmp/ts-health-bin/timeout <<'X'
+#!/bin/sh
+shift
+exec "$@"
+X
+cat > /tmp/ts-health-bin/ip <<'X'
+#!/bin/sh
+case "$*" in
+"rule show") printf '5255: rule\n5260: rule\n5261: rule\n5265: rule\n' ;;
+"-4 route show table all") cat /tmp/ts-health-routes ;;
+esac
+X
+cat > /tmp/ts-health-bin/tailscale <<'X'
+#!/bin/sh
+printf '{"BackendState": "%s"}\n' "$(cat /tmp/ts-health-state)"
+X
+chmod +x /tmp/ts-health-bin/*
+sed 's@/proc/uptime@/tmp/ts-health-uptime@' /templates/ts-exit/wrt-ts-exit.init > /etc/init.d/wrt-ts-exit
+chmod +x /etc/init.d/wrt-ts-exit
+cat > /etc/init.d/tailscale <<'X'
+#!/bin/sh
+echo restart >> /tmp/ts-health-restarts
+/etc/init.d/wrt-ts-exit ensure
+X
+chmod +x /etc/init.d/tailscale
+health() { PATH=/tmp/ts-health-bin:$PATH /etc/init.d/wrt-ts-exit ensure; }
+rm -f /var/run/wrt-ts-exit-empty-since /var/run/wrt-ts-exit-last-restart /tmp/ts-health-restarts
+printf 'Running\n' > /tmp/ts-health-state; printf 'default dev tailscale0 table 53\n192.0.2.0/24 dev eth0 table 52\n' > /tmp/ts-health-routes
+printf '1000.00 0\n' > /tmp/ts-health-uptime; health
+printf '1119.00 0\n' > /tmp/ts-health-uptime; health
+[ ! -e /tmp/ts-health-restarts ] && ok "ts-exit: empty table has grace period" || fail "ts-exit: restarted during grace"
+printf '1120.00 0\n' > /tmp/ts-health-uptime; health
+sleep 3
+[ "$(wc -l < /tmp/ts-health-restarts)" -eq 1 ] && ok "ts-exit: empty table triggers one nonrecursive restart" || fail "ts-exit: restart missing or recursive"
+printf '1200.00 0\n' > /tmp/ts-health-uptime; health
+[ "$(wc -l < /tmp/ts-health-restarts)" -eq 1 ] && ok "ts-exit: restart rate limited" || fail "ts-exit: rate limit failed"
+printf 'default dev tailscale0 table 52\n' > /tmp/ts-health-routes; health
+[ ! -e /var/run/wrt-ts-exit-empty-since ] && ok "ts-exit: routes reset grace" || fail "ts-exit: grace not reset"
+printf 'NeedsLogin\n' > /tmp/ts-health-state; : > /tmp/ts-health-routes; health
+[ ! -e /var/run/wrt-ts-exit-empty-since ] && ok "ts-exit: stopped backend ignored" || fail "ts-exit: stopped backend counted"
+rm -f /etc/init.d/wrt-ts-exit /etc/init.d/tailscale /var/run/wrt-ts-exit-empty-since /var/run/wrt-ts-exit-last-restart
+
 # ------------------------------------------------------------------ wrt-vpn-early
 cp /files/etc/init.d/wrt-vpn-early /etc/init.d/wrt-vpn-early; chmod 755 /etc/init.d/wrt-vpn-early
 cp /files/usr/sbin/wrt-bundle-apply /usr/sbin/wrt-bundle-apply; chmod 755 /usr/sbin/wrt-bundle-apply
@@ -253,6 +297,30 @@ run_early
 expect "early: listed service is enabled" /etc/init.d/reverse_ssh enabled
 refute "early: image service missing from the list is disabled" /etc/init.d/xray enabled
 expect "early: a service outside the image's set is untouched" /etc/init.d/other-svc enabled
+# Newly enabled early services run before network and are not started again at S99.
+rm -f /etc/rc.d/*qmi-bearer-reset /etc/rc.d/*mwan3
+for n in qmi-bearer-reset mwan3; do mkfake "$n" 18; done
+printf 'qmi-bearer-reset\nmwan3\n' > /etc/wrt-vpn/enabled-services
+rm -f /tmp/order /var/run/wrt-vpn-early-qmi-bearer-reset /var/run/wrt-vpn-early-mwan3
+run_early
+[ -e /var/run/wrt-vpn-early-qmi-bearer-reset ] && [ -e /var/run/wrt-vpn-early-mwan3 ] && ok "early: QMI and mwan3 started" || fail "early services not started"
+/etc/init.d/wrt-vpn-services start >/dev/null 2>&1
+[ "$(grep -cx qmi-bearer-reset /tmp/order)" -eq 1 ] && [ "$(grep -cx mwan3 /tmp/order)" -eq 1 ] && ok "early: S99 does not start them again" || fail "early services started twice"
+# Journal recovery may recreate links before _links sees them.
+rm -f /etc/rc.d/*qmi-bearer-reset /etc/rc.d/*mwan3 /var/run/wrt-vpn-early-qmi-bearer-reset /var/run/wrt-vpn-early-mwan3 /etc/wrt-vpn/enabled-services /tmp/order
+mv /usr/sbin/wrt-bundle-apply /usr/sbin/wrt-bundle-apply.real
+cat > /usr/sbin/wrt-bundle-apply <<'X'
+#!/bin/sh
+/etc/init.d/qmi-bearer-reset enable
+/etc/init.d/mwan3 enable
+printf 'qmi-bearer-reset\nmwan3\n' > /tmp/wrt-vpn-recovered-services
+X
+chmod 755 /usr/sbin/wrt-bundle-apply
+run_early
+[ "$(grep -cx qmi-bearer-reset /tmp/order)" -eq 1 ] && [ "$(grep -cx mwan3 /tmp/order)" -eq 1 ] && ok "early: journal-restored links started before network" || fail "early: journal-restored links missed"
+mv /usr/sbin/wrt-bundle-apply.real /usr/sbin/wrt-bundle-apply
+rm -f /tmp/wrt-vpn-recovered-services
+rm -f /etc/rc.d/*qmi-bearer-reset /etc/rc.d/*mwan3 /etc/init.d/qmi-bearer-reset /etc/init.d/mwan3 /var/run/wrt-vpn-early-qmi-bearer-reset /var/run/wrt-vpn-early-mwan3
 rm -f /etc/wrt-vpn/enabled-services; /etc/init.d/tailscale enable; run_early
 expect "early: no list file: no link is changed" /etc/init.d/tailscale enabled
 rm -f /etc/rc.d/*tailscale /etc/rc.d/*reverse_ssh /etc/rc.d/*xray /etc/init.d/xray /etc/init.d/reverse_ssh /etc/init.d/tailscale /etc/rc.d/*other-svc /etc/init.d/other-svc /etc/init.d/svc-*
@@ -435,6 +503,28 @@ WRT_BUNDLE_CONFIRM_SECS=600 /etc/init.d/wrt-vpn-early start >/dev/null 2>&1
 sh "$APPLY" --rollback >/dev/null 2>&1
 ! /etc/init.d/reverse_ssh enabled && ok "rollback of the first apply disables the links the bundle had enabled" || fail "link survived the rollback"
 rm -f /etc/init.d/reverse_ssh /etc/rc.d/*reverse_ssh /tmp/run.*
+
+# A restore of pre-list state can recreate links after rc took its snapshot.
+reset_bundle_state
+mkfake reverse_ssh 99; mkfake utri-socks 98; mkfake svc-foreign 50
+/etc/init.d/reverse_ssh enable; /etc/init.d/utri-socks enable
+rm -f /tmp/order /tmp/run.* /tmp/wrt-vpn-recovered-services
+apply --force-router "$FX/a1.tgz"
+bk=$(sed -n 's/^backup=//p' /etc/wrt-vpn/confirm.pending)
+printf 'svc-foreign\n' >> "${bk%.tgz}.links"
+/etc/init.d/reverse_ssh disable; /etc/init.d/utri-socks disable
+touch /tmp/run.utri-socks
+printf 'backup=%s\n' "$bk" > /etc/wrt-vpn/restore.journal
+run_early
+[ ! -e /etc/wrt-vpn/enabled-services ] && grep -qx reverse_ssh /tmp/wrt-vpn-recovered-services && ! grep -qx svc-foreign /tmp/wrt-vpn-recovered-services \
+	&& ok "legacy boot recovery exposes only restored image services" || fail "legacy recovery list wrong"
+/etc/init.d/wrt-vpn-services start >/dev/null 2>&1
+grep -qx reverse_ssh /tmp/order && ! grep -qx utri-socks /tmp/order && ! grep -qx svc-foreign /tmp/order && [ ! -e /tmp/wrt-vpn-recovered-services ] && [ ! -e /etc/wrt-vpn/enabled-services ] \
+	&& ok "legacy recovery starts missing service once without managing later boots" || fail "legacy recovery service startup wrong"
+rm -f /tmp/order
+/etc/init.d/wrt-vpn-services start >/dev/null 2>&1
+[ ! -e /tmp/order ] && ok "legacy recovery list is consumed" || fail "legacy list reused"
+rm -f /etc/init.d/reverse_ssh /etc/init.d/utri-socks /etc/init.d/svc-foreign /etc/rc.d/*reverse_ssh /etc/rc.d/*utri-socks /etc/rc.d/*svc-foreign /tmp/run.*
 
 # native restore (sysupgrade -f / LuCI restore = plain extract), then the common boot
 reset_bundle_state

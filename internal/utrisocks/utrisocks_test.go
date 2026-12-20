@@ -387,6 +387,7 @@ func (e *env) plantPidfile(pid int, start uint64) {
 
 func TestAdoptAndReconcileBlocksIdle(t *testing.T) {
 	e := newEnv(t, nil)
+	// The fake /proc stat reports parent PID 1: the prior owner is gone.
 	e.plantSSH(900, 77)
 	e.plantPidfile(900, 77)
 	if err := e.m.Start(); err != nil {
@@ -744,6 +745,21 @@ func (h *initHarness) fakeProc(comm string, start uint64, args []string) {
 func (h *initHarness) run() {
 	if out, err := exec.Command("sh", "-c", h.script).CombinedOutput(); err != nil {
 		h.t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+func TestInitRestartPreservesSession(t *testing.T) {
+	h := newInitHarness(t)
+	h.fakeProc("ssh", 12345, []string{"ssh", "-D", "127.0.0.1:1088", "u@h"})
+	h.script = "action=restart\n" + h.script
+	h.run()
+	if _, err := os.Stat(h.pf); err != nil {
+		t.Fatalf("restart removed adoption pidfile: %v", err)
+	}
+	select {
+	case <-h.exited:
+		t.Fatal("restart killed session")
+	default:
 	}
 }
 

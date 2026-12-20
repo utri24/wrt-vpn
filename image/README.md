@@ -38,7 +38,7 @@ Every delivery path of a per-router bundle (`sysupgrade -n -f`, LuCI "Restore ba
 
 | Piece | Role |
 | --- | --- |
-| `/etc/init.d/wrt-vpn-early` (START=15) | recovers an interrupted apply or restore from the journals, arms the confirm timer, runs the image invariants, writes the root password hash, enables the services of `/etc/wrt-vpn/enabled-services` and disables the other image services |
+| `/etc/init.d/wrt-vpn-early` (START=15) | recovers an interrupted apply or restore from the journals, arms the confirm timer, runs the image invariants, writes the root password hash, enables the services of `/etc/wrt-vpn/enabled-services`, starts newly enabled QMI reset and mwan3 before network, and disables the other image services |
 | `/usr/lib/wrt-vpn/invariants.sh` | dropbear key-only, time zone, `wrt_vpn_wan_ssh` rule; shared by `wrt-vpn-early` and `90-wrt-vpn-defaults` |
 | `/etc/init.d/wrt-vpn-services` (START=99) | starts listed services that are not running (one-shot `wrt-ts-exit` every boot), stops disabled ones, restarts dnsmasq after `wrt-dns`, Tailscale enrolment and `tailscale set` loop |
 | `/usr/sbin/wrt-bundle-apply` | validates, backs up, stages and confirms/rolls back a bundle (below) |
@@ -65,6 +65,24 @@ the same overlay and package list (`build-image --target malta`), boots it under
 `qemu-system-mipsel` and checks the first-boot defaults, `wrt-vpn-early`,
 `wrt-vpn-services`, a native bundle restore and the confirm timer on the real rc loop.
 Approach, stages and limits: [tests/qemu/README.md](tests/qemu/README.md).
+
+### On-site LuCI restore check
+
+This check needs an operator physically at a lab router; the automated tests do
+not exercise LuCI's upload and reboot flow. Use a disposable lab configuration
+and a tested recovery path, and record the image and bundle versions.
+
+1. Connect locally to LuCI, make a backup of the current lab configuration,
+   and prepare a validated lab bundle for that router. Keep both files private.
+2. In LuCI, upload the bundle with **System → Backup / Flash Firmware → Restore
+   backup**. Confirm that LuCI accepts it and the router reboots. Reconnect using
+   the management details in the bundle.
+3. Check that the restored router identity and configuration match the bundle,
+   the listed services are enabled and running, and unlisted image services are
+   disabled. Check the system log for restore and service startup errors.
+4. Verify both configured management paths independently, then perform the
+   fleet's full homepage, direct-WAN control and egress acceptance checks. Record
+   the outcome and restore the lab's previous configuration when finished.
 
 Migration for existing routers (the bundle writes both): `/etc/utri-socks.conf`
 must set `UTRI_HOST` (the init has no default and refuses to start without it), and

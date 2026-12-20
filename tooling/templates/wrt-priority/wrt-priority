@@ -133,6 +133,7 @@ switch_to() {
     xray api bo --server="$api" -b "priority-$sw_net" "$sw_new" || return 1
     logger -t wrt-priority "$sw_net $sw_old -> $sw_new reason=$sw_reason"
     date +%s > last-switch
+    date +%s > "$sw_net.last-switch"
 }
 
 current_of() {
@@ -170,6 +171,17 @@ choose() {
     [ ! -f "$net.outage" ] || was_outage=1
     : > "$net.stats"
     any_ok=0
+    for tag in "$@"; do
+        r=fail
+        [ ! -f "$net-$tag.probe" ] || read -r r < "$net-$tag.probe" || r=fail
+        [ "$r" != ok ] || any_ok=1
+    done
+    if [ "$any_ok" = 1 ] && [ "$was_outage" = 1 ]; then
+        for tag in "$@"; do rm -f "$net-$tag.hist"; done
+        logger -t wrt-priority "$net wan-up"
+    elif [ "$any_ok" = 0 ] && [ "$was_outage" = 0 ]; then
+        logger -t wrt-priority "$net wan-down"
+    fi
     for tag in "$@"; do
         file="$net-$tag"
         r=fail
@@ -229,7 +241,18 @@ choose() {
 
     demote=0
     reason=failover
+    dwell=0
+    if [ -f "$net.last-switch" ]; then
+        read -r switched < "$net.last-switch" || switched=0
+        now=$(date +%s)
+        hold=$((2 * FAIL_STREAK * FAST_INTERVAL))
+        [ "$hold" -ge 60 ] || hold=60
+        if [ "$now" -ge "$switched" ] && [ $((now - switched)) -lt "$hold" ]; then dwell=1; fi
+    fi
     if [ "$cur_known" = 0 ]; then
+        demote=1
+    elif [ "$was_outage" = 1 ] && [ "$any_ok" = 1 ] && [ "$cur_c" = f ]; then
+        # The old path is still down. Clearing history must not delay recovery.
         demote=1
     elif [ "$cur_sf" -ge "$FAIL_STREAK" ]; then
         demote=1
@@ -237,7 +260,7 @@ choose() {
         # One failure only demotes a path that is already below GOOD_RATIO;
         # isolated probe losses on a healthy path must not cause flapping.
         demote=1
-    elif [ "$cur_len" -ge "$FLAKY_MIN_SAMPLES" ] && [ $((cur_oks * 100)) -lt $((FLAKY_RATIO * cur_len)) ]; then
+    elif [ "$any_ok" = 1 ] && [ "$dwell" = 0 ] && [ "$cur_len" -ge "$FLAKY_MIN_SAMPLES" ] && [ $((cur_oks * 100)) -lt $((FLAKY_RATIO * cur_len)) ]; then
         demote=1
         reason=flaky
     fi
@@ -267,7 +290,7 @@ choose() {
         # Fail-back to a higher-priority path that is solidly healthy again.
         while read -r tag c sok sf oks len eoks elen; do
             [ "$tag" != "$current" ] || break
-            if [ "$sok" -ge "$FAILBACK_OK" ] && [ $((eoks * 100)) -ge $((FAILBACK_RATIO * elen)) ]; then
+            if [ "$sok" -ge "$FAILBACK_OK" ] && [ $((oks * 100)) -ge $((FAILBACK_RATIO * len)) ]; then
                 target=$tag
                 reason=failback
                 break

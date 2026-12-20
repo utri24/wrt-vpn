@@ -54,3 +54,8 @@ SKIP_TARGET=2001
 ```
 
 `P_UNREACH` must sort after `P_MARKED` and before `P_SKIP`.
+
+The `ensure` hook checks for a Running Tailscale backend with no `tailscale0`
+routes in table 52. After two minutes continuously empty it restarts Tailscale,
+logging the action and limiting attempts to one per ten minutes. Recovery state
+is volatile and resets on reboot.

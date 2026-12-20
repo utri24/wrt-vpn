@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,52 @@ func TestCtlStepInterruptedByEndpointPushIsNotRefused(t *testing.T) {
 	}
 	if applied != 1 || refused != 0 || e.xr.get("priority-ctl") != a.Tag {
 		t.Fatalf("applied=%d refused=%d override=%q events=%v", applied, refused, e.xr.get("priority-ctl"), e.events(state.KindCtl))
+	}
+}
+
+func TestCtlStepInterruptedWithUnreadableGenerationRemainsPending(t *testing.T) {
+	e := directLoop(t, opts{})
+	a := planner.CtlOverride{Tag: "proxy-welcome", Step: 1}
+	reached, release := make(chan struct{}), make(chan struct{})
+	e.xr.mu.Lock()
+	e.xr.afterOv = func(b, tag string) {
+		if b == "priority-ctl" && tag == a.Tag {
+			close(reached)
+			<-release
+		}
+	}
+	e.xr.mu.Unlock()
+	e.l.ctlWrite(a, e.clk.Now())
+	<-reached // the override landed; its read-back has not run
+	e.l.onRequest(Request{Op: OpEndpointChanged})
+	e.host.SetXrayGen("", errors.New("no proc"))
+	close(release)
+	e.drain()
+	applied, refused := 0, 0
+	for _, ev := range e.events(state.KindCtl) {
+		if strings.HasPrefix(ev.Reason, "step=1 applied=true") {
+			applied++
+		}
+		if strings.HasPrefix(ev.Reason, "step=1 applied=false") {
+			refused++
+		}
+	}
+	if applied != 0 || refused != 0 || e.l.ctlStep == nil || e.xr.get("priority-ctl") != a.Tag {
+		t.Fatalf("applied=%d refused=%d override=%q events=%v", applied, refused, e.xr.get("priority-ctl"), e.events(state.KindCtl))
+	}
+	e.host.SetXrayGen(e.l.gen.Xray, nil)
+	e.sync()
+	if e.l.ctlStep != nil {
+		t.Fatal("step remained pending after read-back")
+	}
+	applied = 0
+	for _, ev := range e.events(state.KindCtl) {
+		if strings.HasPrefix(ev.Reason, "step=1 applied=true") {
+			applied++
+		}
+	}
+	if applied != 1 {
+		t.Fatalf("applied=%d after recovery", applied)
 	}
 }
 

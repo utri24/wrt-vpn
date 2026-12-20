@@ -313,9 +313,10 @@ func (l *Loop) ctlStepOutcome(res *commit.Result, wasWanted bool, now time.Time)
 	// An interrupted sync (an endpoint push cancelled it between the override and
 	// its read-back) is no evidence that the step failed: it waits for the next
 	// sync, like an unreadable generation.
-	interrupted := res.Facts["ctl"].Kind == commit.Unknown && res.Facts["ctl"].Why == "interrupted"
+	fact := res.Facts["ctl"]
+	pending := fact.Kind == commit.Unknown && (fact.Why == "interrupted" || fact.Why == "gen-unreadable")
 	for _, w := range res.Writes {
-		failed = failed || (w.Net == "ctl" && w.Tag == tag && !w.Confirmed && !interrupted)
+		failed = failed || (w.Net == "ctl" && w.Tag == tag && !w.Confirmed && !pending)
 	}
 	for _, rf := range res.Refused {
 		// An unreadable generation is transient: the step waits for the next sync.

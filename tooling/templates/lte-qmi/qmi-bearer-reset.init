@@ -7,8 +7,8 @@
 # device, /dev/cdc-wdmN), written by the bundle. Without it this script does nothing.
 #
 # `start` runs at most once per boot (stamp in /var/run). On the first boot after the
-# service was enabled by a bundle, rc has no link for it yet, so wrt-vpn-services runs it
-# at the end of boot; later boots run it at START=18, before netifd starts QMI.
+# service was enabled by a bundle, wrt-vpn-early starts it before netifd. On later
+# boots rc runs it at START=18.
 
 START=18
 STOP=91

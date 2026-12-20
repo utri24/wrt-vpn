@@ -71,6 +71,35 @@ stop() {
 	del_rules
 }
 
+check_routes() (
+	local now first last state routes status
+	# Atomic lock also prevents recursion through the tailscale init's ensure hook.
+	flock -n 9 || return 0
+	now=$(cut -d. -f1 /proc/uptime | cut -d' ' -f1)
+	status=$(timeout 5 tailscale status --json 2>/dev/null) || { rm -f /var/run/wrt-ts-exit-empty-since; return 0; }
+	if command -v jq >/dev/null 2>&1; then
+		state=$(printf '%s\n' "$status" | jq -r '.BackendState // empty' 2>/dev/null)
+	else
+		state=$(printf '%s\n' "$status" | sed -n 's/.*"BackendState": *"\([A-Za-z]*\)".*/\1/p' | head -n 1)
+	fi
+	routes=$(ip -4 route show table all 2>/dev/null) || { rm -f /var/run/wrt-ts-exit-empty-since; return 0; }
+	if [ "$state" != Running ] || printf '%s\n' "$routes" | awk '{ t=0; d=0; for (i=1;i<NF;i++) { if ($i=="table" && $(i+1)=="52") t=1; if ($i=="dev" && $(i+1)=="tailscale0") d=1 } if (t && d) found=1 } END { exit !found }'; then
+		rm -f /var/run/wrt-ts-exit-empty-since
+	else
+		first=$(cat /var/run/wrt-ts-exit-empty-since 2>/dev/null)
+		case "$first" in ''|*[!0-9]*) first=$now; echo "$now" > /var/run/wrt-ts-exit-empty-since ;; esac
+		last=$(cat /var/run/wrt-ts-exit-last-restart 2>/dev/null)
+		case "$last" in ''|*[!0-9]*) last=0 ;; esac
+		if [ "$((now - first))" -ge 120 ] && { [ "$last" -eq 0 ] || [ "$((now - last))" -ge 600 ]; }; then
+			echo "$now" > /var/run/wrt-ts-exit-last-restart
+			logger -t wrt-ts-exit "table 52 has no tailscale0 routes for 120 s; restarting tailscale"
+			# ensure can run inside tailscale start; return before restarting it.
+			# The child inherits fd 9 and holds the lock through the restart.
+			( sleep 2; /etc/init.d/tailscale restart ) </dev/null >/dev/null 2>&1 &
+		fi
+	fi
+) 9>/var/run/wrt-ts-exit-health.lock
+
 ensure() {
 	local rules missing=""
 	rules="$(ip rule show 2>/dev/null)"
@@ -82,8 +111,9 @@ $p:"*) ;;
 		*) missing="$missing $p" ;;
 		esac
 	done
-	[ -n "$missing" ] || return 0
+	[ -n "$missing" ] || { check_routes; return 0; }
 	logger -t wrt-ts-exit "ip rules missing:$missing; reinstalling"
 	del_rules
 	add_rules
+	check_routes
 }

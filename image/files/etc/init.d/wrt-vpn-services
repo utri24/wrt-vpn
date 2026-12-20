@@ -21,6 +21,7 @@ EXTRA_COMMANDS="tailscale_loop"
 EXTRA_HELP="	tailscale_loop	Enrol and apply Tailscale preferences (detached, started by start)"
 
 LIST=/etc/wrt-vpn/enabled-services
+RECOVERED=/tmp/wrt-vpn-recovered-services
 INITD=/etc/init.d
 SELF=wrt-vpn-services
 # services whose `start` is run on every boot (no long-running process to detect)
@@ -45,6 +46,9 @@ _wanted() {
         name=$(printf '%s' "$name" | tr -d ' \t\r')
         [ -n "$name" ] || continue
         case "$name" in *[!A-Za-z0-9_.-]*) _log "ignoring invalid name in $LIST"; continue ;; esac
+        if [ "$LIST" = "$RECOVERED" ]; then
+            case " $OURS " in *" $name "*) ;; *) continue ;; esac
+        fi
         [ "$name" = "$SELF" ] && continue
         [ "$name" = wrt-vpn-early ] && continue
         [ -x "$INITD/$name" ] || { _log "$name: no init script, skipped"; continue; }
@@ -56,7 +60,13 @@ _wanted() {
 _is_oneshot() { case " $ONESHOT " in *" $1 "*) return 0 ;; esac; return 1; }
 
 start() {
-    local listed name s
+    local listed name s recovered=0
+    if [ ! -r "$LIST" ] && [ -r "$RECOVERED" ]; then
+        LIST=$RECOVERED
+        recovered=1
+    elif [ -r "$LIST" ]; then
+        rm -f "$RECOVERED"
+    fi
     [ -r "$LIST" ] || return 0
     listed=" $(_wanted | LC_ALL=C sort | while read -r _ name; do printf '%s ' "$name"; done)"
     # services of the image that the bundle disabled: stop what the rc loop started
@@ -70,7 +80,9 @@ start() {
     done
     _wanted | LC_ALL=C sort | while read -r _ name; do
         "$INITD/$name" enabled || { "$INITD/$name" enable || _log "$name: enable failed"; }
-        if _is_oneshot "$name"; then
+        if [ -e "/var/run/wrt-vpn-early-$name" ]; then
+            : # already started before network on this boot
+        elif _is_oneshot "$name"; then
             "$INITD/$name" start || _log "$name: start failed"
         elif ! "$INITD/$name" running >/dev/null 2>&1; then
             "$INITD/$name" start || _log "$name: start failed"
@@ -89,6 +101,7 @@ start() {
         fi
         ;;
     esac
+    [ "$recovered" = 0 ] || rm -f "$RECOVERED"
     return 0
 }
 
