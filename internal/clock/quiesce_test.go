@@ -1,6 +1,7 @@
 package clock
 
 import (
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ func TestOtherGoroutinesRunnable(t *testing.T) {
 	go func() {
 		close(spinning)
 		for !stop.Load() {
+			runtime.Gosched() // remain runnable even with asynchronous preemption disabled
 		}
 	}()
 	<-spinning

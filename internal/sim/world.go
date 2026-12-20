@@ -408,7 +408,7 @@ func (w *World) Settle() {
 		// The goroutine dump stops the world and is the costly check: take it only
 		// once the cheap ones agree, and start over if it finds work in flight.
 		if clean >= 4 {
-			if clock.OtherGoroutinesRunnable() {
+			if clock.OtherGoroutinesRunnable() || w.relayChanged() {
 				clean = 0
 			} else {
 				// Every other goroutine is parked, so nothing changes unless
@@ -435,6 +435,19 @@ func (w *World) Settle() {
 			w.T.Fatalf("settle timed out at %v (active=%d sleepers=%s now=%v fp=%s)", w.Clk.Now().Sub(Start), active, sl, w.Clk.Now(), fp)
 		}
 	}
+}
+
+// An exit watcher can be inside pidfile I/O when the goroutine dump
+// reports quiescence. Status takes the same mutex as the watcher, so it
+// cannot observe the half-updated state. Drain again if it moved.
+func (w *World) relayChanged() bool {
+	if w.Mgr == nil || w.shadow { // shadow never launches a process or an exit watcher
+		return false
+	}
+	st := (&controller.SessionUtri{M: w.Mgr}).Status()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ownerParked == 0 && w.lastSnap != nil && (w.lastSnap.Utri.PID != st.PID || w.lastSnap.Utri.State != st.State)
 }
 
 func (w *World) fingerprint() string {
