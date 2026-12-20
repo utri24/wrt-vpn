@@ -115,7 +115,7 @@ Use the following maximums for sustained faults under the reference load.
 | F | 360 s | Fresh-flow or sustained-transfer check at most every 300 s plus confirmation |
 | E | 960 s | Independent external verification every 900 s plus confirmation |
 | W | 180 s | Independent owner heartbeat deadline, including observer polling |
-| R | 30 s | Witness reports every 10 s, measured from last valid report |
+| R | 35 s | Reports every 10 s. Allow 5 s after expiry to report loss. Measure from last valid report for silence or injection for replay |
 | B | 300 s | Boot or upgrade to externally verified management or declared recovery |
 
 For scheduled network checks reserve the final 60 s of P, F or E for
@@ -125,7 +125,10 @@ budget at injection to prevent a slow detector earning extra time.
 
 - Warm means an eligible standby with all required facts unexpired at
   injection, including verified route and current generation. Require P
-  delivery for the affected protocol, F for TCP and E for egress. Otherwise
+  delivery for the affected protocol, F for TCP and a separate egress
+  observation no older than the delivery check and under 90 s old.
+  Collect egress on each P check and at promotion. E measures independent
+  site availability and does not refresh egress by itself. Otherwise
   classify the standby as cold, including paths never measured. Check
   freshness again at use. Revalidate expired facts even on a warm trial.
 - With a working alternative, require first successful new flow by the
@@ -168,12 +171,12 @@ separately before combining faults. The safety rules above apply to every row.
 | N11 | Leave exit discovery responsive and disable forwarding on the lab exit | P · marked data fails to two destinations while another route works | Withdraw affected exit capabilities. Observe native selection. Requalify only after marked delivery and egress verification. |
 | N12 | Remove overlay control connectivity, then separately force relay-only connectivity | P · compare control health, peer state and live payloads | Recover control independently. Do not demote working data solely for relay use. Verify fresh control traffic. |
 | N13 | Remove table 52 routes or one isolation rule in a namespace | L · compare effective marked and unmarked lookups with expected rules | Contain leaks immediately. Use bounded local repair, never blame the peer. Verify default, unreachable guard, bypass and management routes. |
-| N14 | Inject a wrong observed egress, then omit the trace | L from receipt of the injected observation · controlled destination records source, compare routing and expected exit | Quarantine a proven leak. Missing trace alone stays unknown. Clear only after verified egress. |
+| N14 | Inject a wrong observed egress, then omit the trace | L from injection of a wrong result or from the scheduled trace request when its reply is suppressed · controlled destination records source, compare routing and expected exit | Quarantine a proven leak. Missing trace alone stays unknown. Clear only after verified egress. |
 | N15 | Kill the proxy, freeze the owner loop or exhaust a lab worker's resource budget | L for process death, W for silent stall or exhausted worker · independent process and heartbeat observations | Restart only the failed component with backoff. Preserve management and DNS bootstrap. Reconcile generations and actual routes. |
 | N16 | Reject a malformed bundle, boot an incompatible image in QEMU, then simulate interrupted restore | B · offline validation or independent boot and management checks | Reject before mutation where detectable. Otherwise exercise prepared rollback. Verify previous identity and both management paths. |
 | N17 | Change endpoint address while a probe is outstanding | L · compare configuration generation and destination of the result | Discard old results. Reconcile the endpoint and verify a new flow before promotion. |
 | N18 | Silence every uplink for 240 s, then restore all or leave the active path down | P · independent per-link controls fail together | Hold through blackout. Reconfirm active on return. Switch promptly if still down. Apply the replay criteria below. |
-| N19 | Replay five scripted results at the decision boundary | Exact fake-clock oracle below | One ratio demotion at t=60 s, then one elective return at t=135 s. |
+| N19 | Replay ten scripted events at the decision boundary | Exact fake-clock oracle below | One ratio demotion at t=60 s, then one elective return at t=135 s. |
 | N20 | Replay a stale witness report or stop the witness while forwarding works | R · compare age, sequence and local probes | Discard stale reports, retain the route and resume only on fresh authenticated reports. |
 
 ### N19 deterministic decision replay
@@ -188,7 +191,7 @@ Test actual writes and forwarding separately under the integration gates.
 
 Start on preferred path A with empty ratio history and healthy eligible B.
 At t=0,15,30,45,60 seconds supply A results fail, pass, fail, pass, fail
-respectively and a passing B control in the same event. Require all five
+respectively and a passing B control in the same event. Use a sliding five-sample window. Require all five
 samples before evaluating the ratio. Keep A for the first four events.
 At t=60 the pass ratio is 2/5, below 60%, so select B once. Supply passes
 on both paths at t=75,90,105,120,135. Keep B until t=135 when the fifth
