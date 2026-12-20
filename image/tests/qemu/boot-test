@@ -166,6 +166,8 @@ def main():
         if rc != 0:
             results["restore"] = -1
             print("   FAIL  sysupgrade --restore-backup rc=%d: %s" % (rc, out[-300:]))
+        # Include the stub services in this restored test bundle before reboot.
+        con.run("printf '\\nqmi-bearer-reset\\nmwan3\\n' >> /etc/wrt-vpn/enabled-services")
         reboot_into_next("sync; reboot", "restore")
         phase("restored")
         # a second bundle through wrt-bundle-apply: validates, backs up, stages, reboots

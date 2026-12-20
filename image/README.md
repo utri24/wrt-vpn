@@ -38,7 +38,7 @@ Every delivery path of a per-router bundle (`sysupgrade -n -f`, LuCI "Restore ba
 
 | Piece | Role |
 | --- | --- |
-| `/etc/init.d/wrt-vpn-early` (START=15) | recovers an interrupted apply or restore from the journals, arms the confirm timer, runs the image invariants, writes the root password hash, enables the services of `/etc/wrt-vpn/enabled-services` and disables the other image services |
+| `/etc/init.d/wrt-vpn-early` (START=15) | recovers an interrupted apply or restore from the journals, arms the confirm timer, runs the image invariants, writes the root password hash, enables the services of `/etc/wrt-vpn/enabled-services`, starts newly enabled QMI reset and mwan3 before network, and disables the other image services |
 | `/usr/lib/wrt-vpn/invariants.sh` | dropbear key-only, time zone, `wrt_vpn_wan_ssh` rule; shared by `wrt-vpn-early` and `90-wrt-vpn-defaults` |
 | `/etc/init.d/wrt-vpn-services` (START=99) | starts listed services that are not running (one-shot `wrt-ts-exit` every boot), stops disabled ones, restarts dnsmasq after `wrt-dns`, Tailscale enrolment and `tailscale set` loop |
 | `/usr/sbin/wrt-bundle-apply` | validates, backs up, stages and confirms/rolls back a bundle (below) |

@@ -80,7 +80,9 @@ start() {
     done
     _wanted | LC_ALL=C sort | while read -r _ name; do
         "$INITD/$name" enabled || { "$INITD/$name" enable || _log "$name: enable failed"; }
-        if _is_oneshot "$name"; then
+        if [ -e "/var/run/wrt-vpn-early-$name" ]; then
+            : # already started before network on this boot
+        elif _is_oneshot "$name"; then
             "$INITD/$name" start || _log "$name: start failed"
         elif ! "$INITD/$name" running >/dev/null 2>&1; then
             "$INITD/$name" start || _log "$name: start failed"
