@@ -31,9 +31,12 @@ unless the tailnet peer is direct):
   and ratio >= `GOOD_RATIO` (80%); otherwise the first path whose last probe was
   ok; during a complete outage the current path is kept.
 - **Fail-back** to a higher-priority path with `FAILBACK_OK` (5) ok in a row and
-  ratio >= `FAILBACK_RATIO` (90%). For both ratio checks the single fail run
-  directly before the ok streak is ignored, so a clean outage followed by five
-  good probes qualifies while an on/off flapping path does not.
+  full-window ratio >= `FAILBACK_RATIO` (90%). Replacement eligibility still
+  ignores the single failure run immediately before the ok streak.
+- **Outage recovery:** when all paths fail, retain the current path; on the
+  first passing round clear the prior histories and log `wan-up` (the start
+  logs `wan-down`). After a switch, suppress flaky demotion for
+  `2 * FAIL_STREAK * FAST_INTERVAL` seconds (minimum 60). Consecutive failures still demote.
 - **Interval:** `INTERVAL` normally; `FAST_INTERVAL` (15 s) while degraded (the
   path in use failed its last probe, or a switch happened within `FAST_HOLD`
   seconds).
