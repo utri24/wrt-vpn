@@ -358,7 +358,8 @@ def xray_config(spec, sec, welcome_address):
     order = path_order(spec)
     vision_id = sec.read("hub.vision_uuid_file", hub["vision_uuid_file"], "uuid")
     reality = {"serverName": hub["sni"], "fingerprint": "chrome", "publicKey": hub["public_key"],
-               "shortId": hub["short_id"]}
+               "shortId": (hub["short_id"] if "short_id" in hub else
+                           sec.read("hub.short_id_file", hub["short_id_file"], "short_id"))}
     outbounds = {
         "proxy-welcome": {"tag": "proxy-welcome", "protocol": "vless",
                           "settings": {"address": welcome_address, "port": hub.get("vision_port", 443), "id": vision_id,

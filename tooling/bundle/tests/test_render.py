@@ -46,6 +46,40 @@ class Golden(support.Workdir):
             self.assertIn(m, (0o600, 0o644), n)
 
 
+class ShortID(support.Workdir):
+    def test_file_matches_inline(self):
+        for value in ("", "ab", "0123456789abcdef"):
+            spec = mutated(support.golden_spec(), ("hub.short_id", value))
+            via_file = mutated(spec, ("hub.short_id", DELETE), ("hub.short_id_file", "short-id"))
+            path = os.path.join(self.secrets, "short-id")
+            with open(path, "w") as f:
+                f.write(value + "\n")
+            os.chmod(path, 0o600)
+            self.assertEqual(self.cli_build(via_file, out="out-" + value + ".tgz")[0], 0)
+            self.assertEqual(self.build(spec).files, self.build(via_file).files)
+
+    def test_exactly_one(self):
+        for key, value in (("hub.short_id", DELETE), ("hub.short_id_file", "short-id")):
+            rc, _, err = self.cli_build(mutated(support.golden_spec(), (key, value)))
+            self.assertNotEqual(rc, 0)
+            self.assertIn("exactly one", err)
+
+    def test_bad_secret_never_disclosed(self):
+        spec = mutated(support.golden_spec(), ("hub.short_id", DELETE), ("hub.short_id_file", "short-id"))
+        path = os.path.join(self.secrets, "short-id")
+        for value, mode in ((None, 0), ("01234567", 0o644), ("abc", 0o600), ("ab\ncd", 0o600),
+                            ("0123456789abcdef00", 0o600), ("SECRET!", 0o600)):
+            if value is not None:
+                with open(path, "w") as f:
+                    f.write(value)
+                os.chmod(path, mode)
+            rc, out, err = self.cli_build(spec)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("hub.short_id_file", err)
+            if value:
+                self.assertNotIn(value, out + err)
+
+
 class XrayConfig(support.Workdir):
     def cfg(self, spec=None, name="etc/xray/config.json"):
         files = self.build(spec or support.golden_spec()).files
