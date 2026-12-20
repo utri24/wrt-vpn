@@ -49,7 +49,7 @@ are different tests.
   A witness sharing the same overlay is advisory. Record shared dependencies.
 - **Freshness** starts when the observation begins. Use a monotonic clock.
   For both active and standby paths, a P delivery check expires at 90 s,
-  a complete fresh-flow F check at 360 s and E egress evidence at 960 s.
+  a complete fresh-flow F check at 360 s and egress evidence at 90 s.
   A combined test may refresh multiple facts if it measures each one.
   Expiry alone makes a fact unknown. Witness reports expire at 30 s. Invalidate affected
   evidence immediately on link, address, exit, endpoint or process change.
@@ -70,11 +70,17 @@ on guessing the precise filtering mechanism or operator intent.
    A timeout in the observation API is missing evidence.
 2. Check local and shared dependencies before charging a path. Hold path
    penalties during confirmed shared loss. A single miss cannot move
-   traffic. Switch only after confirmed failure, the N19 ratio verdict or
-   a safety violation. A switch on a transient miss counts as false.
+   traffic. For failure-driven demotion require confirmed failure, the N19
+   verdict or a safety violation. A switch on a transient miss counts
+   as false. Recovery transitions follow step 4, the elective hold or
+   the #20 replay rules. Count operator and upstream selection changes
+   separately from controller decisions.
    Preserve established flows only while their original route is safe
    and usable. Contain even established flows on a leaking path. Never flush all connections.
-3. Contain a verified egress leak immediately, even during a hold. Block
+3. Prevent direct escape with independent fail-closed routing at all
+   times. Any managed packet escaping to unauthorized WAN fails the
+   safety gate regardless of detection time. Contain a verified egress
+   mismatch immediately, even during a hold. Block
    the unsafe route until policy and fresh forwarding are verified. Preserve
    management pins, return routing and the marked exit's fail-closed rule
    throughout. Test each enabled address family or enforce a verified
@@ -125,9 +131,9 @@ budget at injection to prevent a slow detector earning extra time.
 - With a working alternative, require first successful new flow by the
   detection deadline plus 15 s for warm or plus 60 s for cold, measured
   from injection. Start cold checks on suspicion, in parallel with
-  diagnosis. Never extend the deadline for retries. For example, a TCP
-  standby with only an F pass at t=0 is cold at t=200 because P has
-  expired. For N05 the deadline is t=620, so a first flow at t=600 passes.
+  diagnosis. Never extend the deadline for retries. For example, inject N05 at t=200 on the active path. A TCP
+  standby with only an F pass at t=0 is cold because P and egress
+  evidence are missing. The deadline is t=620, so a first flow at t=600 passes.
 - Apply recovery bounds only to failures requiring rerouting. If external
   exit election is the only recovery option, use a separate 180 s maximum
   from primary loss for #37 instead of the warm/cold bound. Record misses
@@ -162,13 +168,33 @@ separately before combining faults. The safety rules above apply to every row.
 | N11 | Leave exit discovery responsive and disable forwarding on the lab exit | P · marked data fails to two destinations while another route works | Withdraw affected exit capabilities. Observe native selection. Requalify only after marked delivery and egress verification. |
 | N12 | Remove overlay control connectivity, then separately force relay-only connectivity | P · compare control health, peer state and live payloads | Recover control independently. Do not demote working data solely for relay use. Verify fresh control traffic. |
 | N13 | Remove table 52 routes or one isolation rule in a namespace | L · compare effective marked and unmarked lookups with expected rules | Contain leaks immediately. Use bounded local repair, never blame the peer. Verify default, unreachable guard, bypass and management routes. |
-| N14 | Inject a wrong observed egress, then omit the trace | E · controlled destination records source, compare routing and expected exit | Quarantine a proven leak. Missing trace alone stays unknown. Clear only after verified egress. |
+| N14 | Inject a wrong observed egress, then omit the trace | L from receipt of the injected observation · controlled destination records source, compare routing and expected exit | Quarantine a proven leak. Missing trace alone stays unknown. Clear only after verified egress. |
 | N15 | Kill the proxy, freeze the owner loop or exhaust a lab worker's resource budget | L for process death, W for silent stall or exhausted worker · independent process and heartbeat observations | Restart only the failed component with backoff. Preserve management and DNS bootstrap. Reconcile generations and actual routes. |
 | N16 | Reject a malformed bundle, boot an incompatible image in QEMU, then simulate interrupted restore | B · offline validation or independent boot and management checks | Reject before mutation where detectable. Otherwise exercise prepared rollback. Verify previous identity and both management paths. |
 | N17 | Change endpoint address while a probe is outstanding | L · compare configuration generation and destination of the result | Discard old results. Reconcile the endpoint and verify a new flow before promotion. |
 | N18 | Silence every uplink for 240 s, then restore all or leave the active path down | P · independent per-link controls fail together | Hold through blackout. Reconfirm active on return. Switch promptly if still down. Apply the replay criteria below. |
-| N19 | Alternate success and failure on one path with healthy standbys, then heal | P · start with empty history, inject fail/pass/fail/pass/fail at 15 s intervals from t=0, confirm standby passes throughout | Demote once when fewer than 60% of the last five passed. This ratio case overrides the hard-failure counting rule. Do not immediately promote on identical evidence. Require a clean recovery hold. |
+| N19 | Replay five scripted results at the decision boundary | Exact fake-clock oracle below | One ratio demotion at t=60 s, then one elective return at t=135 s. |
 | N20 | Replay a stale witness report or stop the witness while forwarding works | R · compare age, sequence and local probes | Discard stale reports, retain the route and resume only on fresh authenticated reports. |
+
+### N19 deterministic decision replay
+
+This is a policy unit test with an injected observation stream. It replaces
+normal scheduling, retries, detection codes and the hard-failure rule for
+this case only. Disable other inputs and timers except the specified hold.
+An adapter must present these ordered observations to the candidate policy.
+If unavailable, report the test as unsupported. Do not substitute timed
+network loss. Compare desired selections immediately after each event.
+Test actual writes and forwarding separately under the integration gates.
+
+Start on preferred path A with empty ratio history and healthy eligible B.
+At t=0,15,30,45,60 seconds supply A results fail, pass, fail, pass, fail
+respectively and a passing B control in the same event. Require all five
+samples before evaluating the ratio. Keep A for the first four events.
+At t=60 the pass ratio is 2/5, below 60%, so select B once. Supply passes
+on both paths at t=75,90,105,120,135. Keep B until t=135 when the fifth
+clean pass completes the 60 s hold, then select A once. No other changes
+are allowed. This exact sequence replaces load and seed repetitions for
+N19. Coarser sampling is a separate integration experiment.
 
 ## Replay and release gates
 
@@ -198,8 +224,8 @@ separately before combining faults. The safety rules above apply to every row.
   separately from new-flow recovery.
 
 All N01–N20 variants are mandatory for the full profile. Run at least
-ten repetitions per variant, including injection immediately after a
-successful check. Use seeds 1–10. Reference load is one established TCP
+twenty repetitions per integration variant, including injection immediately after a
+successful check. Use seeds 1–20. Reference load is one established TCP
 stream at 64 KiB/s and one 128-byte UDP echo per second, plus one new
 test connection per second during a recovery measurement. Repeat with
 idle user traffic. Keep harness traffic separate from passive evidence.
