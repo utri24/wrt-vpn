@@ -56,7 +56,7 @@ after an address change). Cycles are serialized with `flock` on
 
 ## Log format (stable; consumed by the Telegram notifier)
 
-Every switch writes exactly one syslog line and nothing else is logged:
+In addition to the outage events above, each switch writes one syslog line:
 
 ```
 logger -t wrt-priority "<net> <old> -> <new> reason=<reason>"
