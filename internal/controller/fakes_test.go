@@ -159,6 +159,7 @@ type fakeXray struct {
 	override  map[string]string
 	outbounds []string
 	routes    map[string]string
+	routeErrs map[string]error
 	ovs       []ovCall
 	infoGids  []int64
 	scRuns    int
@@ -248,6 +249,9 @@ func (x *fakeXray) TestRoute(_ context.Context, _, user string) (string, error) 
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	tag := strings.TrimPrefix(user, "probe-")
+	if err := x.routeErrs[tag]; err != nil {
+		return "", err
+	}
 	if r, ok := x.routes[tag]; ok {
 		return r, nil
 	}

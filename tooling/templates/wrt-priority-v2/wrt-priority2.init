@@ -25,7 +25,10 @@ start_service() {
 # The controller starts the relay ssh in its own process group and deliberately
 # does not kill it when the controller dies, so flows survive a crash or
 # respawn (the adopt-or-kill logic on restart is controller-side, task G3).
-# An init stop therefore must clean the group up itself. The pidfile is
+# An init stop therefore must clean the group up itself, except during an
+# rc.common restart: the replacement controller adopts the existing session.
+# rc.common sets action to the original command before dispatching restart.
+# The pidfile is
 # `pid starttime hash exe`. A pid is signalled only if it is still OUR ssh:
 # /proc/<pid>/stat starttime equals the pidfile's, comm is ssh and the cmdline
 # carries the configured -D socks address. On any mismatch (pid reuse, e.g. by
@@ -39,6 +42,7 @@ _stop_log() {
 }
 
 stop_service() {
+    [ "${action:-stop}" = restart ] && return 0
     [ -r "$UTRI_PIDFILE" ] || return 0
     pid=
     pstart=

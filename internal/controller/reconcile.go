@@ -313,6 +313,7 @@ func (l *Loop) onSelfcheck(sc *scRes, now time.Time) {
 				dis[p.Tag] = "outbound missing"
 			case err != nil:
 				retry = true
+				dis[p.Tag] = "testroute failed: " + err.Error()
 			case sc.routes[p.Tag] != p.Tag:
 				dis[p.Tag] = fmt.Sprintf("testroute returned %q", sc.routes[p.Tag])
 			}

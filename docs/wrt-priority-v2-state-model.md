@@ -83,7 +83,7 @@ Code: [health.go:66](../internal/health/health.go#L66) · [loop.go:479](../inter
 | Path health | Ledger window cleared and leak evidence cleared. `healthy` and `failed` become `unknown`. `backoff` and `unavailable` stay, because they don't come from probe evidence. | — |
 | Router checks | `XrayOKAt` and `InboundAt` cleared | — |
 | Jobs | The generation context is cancelled. Results tagged with the old generation are discarded and counted. A running sync is cancelled the same way: its result makes every fact `Unknown("interrupted")`, and the owner starts a new sync. | — |
-| Self-check | Re-run (ListOutbounds + TestRoute per path) | `outboundsOK=false`: nothing is written until it passes |
+| Self-check | Re-run (ListOutbounds + TestRoute per path) | `outboundsOK=false`: nothing is written until ListOutbounds succeeds for the generation; TestRoute separately gates each path's probes |
 | Balancers | A switch decided under the old generation that no read confirmed is dropped when the next sync is built (`stale-write-dropped`), and the selection returns to its `from` tag. | Every fact becomes `Unknown("xray-restart")`. The `possible` set is kept ([§07](#what-the-override-may-be)). The wants stay. The first sync after the self-check writes them again. The `refused` set is cleared. |
 | ctl machine | — | `XrayChanged`: the ack is void, and an applied step waits for a rewrite until `RewriteBy` ([§09](#09-ctl-rotation-priority-ctl)) |
 
@@ -169,7 +169,7 @@ A gate can only reject a path that cannot work. It never proves a path carries d
 | --- | --- | --- | --- |
 | tailscaled status | Tailnet paths (ts-exit, ts-nano) | `Unknown`: RPC failed. If tailscaled isn't running or `tailscale0` is down, this becomes `Rejected`.<br>`Eligible`: handshake ok.<br>`Unverified`: no or stale handshake. Still eligible; a disco ping runs with the probe.<br>`Rejected`: backend not Running, or the peer is not in the netmap. | Rejected → path `unavailable`. Unknown or usable → clears unavailable. |
 | Kernel route | ts-exit | OK / Missing / Unknown (an Unknown keeps the last definitive verdict) | Missing rejects ts-exit even if probes pass. Xray can route the probe user correctly while the kernel misroutes marked traffic. |
-| Self-check | All paths | Disabled when the outbound is missing or TestRoute returns another tag | Tailnet and relay: gate rejection. Others: unavailable. In rounds the verdict is *no-evidence*, which blocks fail-open. |
+| Self-check | All paths | Disabled when the outbound is missing, TestRoute fails, or TestRoute returns another tag | Tailnet and relay: gate rejection. Others: unavailable. In rounds the verdict is *no-evidence*, which blocks fail-open. |
 | DERP relay | Ordering only | the hub peer relayed (no CurAddr) | Tailnet paths drop below every non-last-resort path. On relay → direct, the recovery tick is pulled forward, at most once per 60 s per net. |
 
 ## 05 Per-net selection (planner)
@@ -379,7 +379,7 @@ The exhaustive model test in `commit` (`TestExhaustivePossibleSet`) checks the c
 
 `kickSync` builds a `commit.Request`, and `commit.Run` runs it on a worker.
 
-1. **Build (owner).** `kickSync` first drops intents decided under an older generation (`dropStaleIntents`). It lists the managed balancers and their wants. `Writable` is the generation's `ListOutbounds` set. It is set only when the self-check passed and the controller is not in shadow. Otherwise `Writable` is nil and the sync only reads. The owner grows each net's `possible` set (`MayWrite`), hides the facts of the nets the plan has a step for (`markWriting`), then submits the job.
+1. **Build (owner).** `kickSync` first drops intents decided under an older generation (`dropStaleIntents`). It lists the managed balancers and their wants. `Writable` is the generation's `ListOutbounds` set. It is set only when that listing succeeded and the controller is not in shadow. Otherwise `Writable` is nil and the sync only reads. The owner grows each net's `possible` set (`MayWrite`), hides the facts of the nets the plan has a step for (`markWriting`), then submits the job.
 2. **Generation at start.** `Run` reads the generation from `/proc`. If it differs from the request's, every fact is `Unknown("xray-restart")` and the sync ends. An unreadable generation lets the reads go on.
 3. **Read all.** Every managed balancer, in order tcp, udp, ctl, each with a 2 s timeout. The facts after these reads are kept as `Before`.
 4. **Plan.** `Plan` lists the steps in order tcp, udp, ctl. When tcp wants a VPN tag and its fact is not a confirmed non-direct tag, the order is udp, tcp, ctl. A balancer whose fact already is its want has no step.
@@ -429,7 +429,7 @@ The `hold-not-read` check comes first, before `Precondition`. A refusal is not a
 | A read shows a tag and `lost` is not set | None. A write that fails and reads back the old tag emits nothing, because the hidden fact does not set `lost`. |
 | A read shows the intent's `to` | The intent is cleared. |
 | An intent from an older generation is not confirmed | `error` `stale-write-dropped`. The selection returns to the `from` tag (`dropStaleIntents`). |
-| A refusal or a failed write | `error` `override` with a detail, once per cause. `not-writable` says the tag is missing from this generation's `ListOutbounds`. A pending self-check gives a read-only sync, which refuses nothing. The cause clears when a later result no longer has it. |
+| A refusal or a failed write | `error` `override` with a detail, once per cause. `not-writable` says the tag is missing from this generation's `ListOutbounds`. A pending outbound listing gives a read-only sync, which refuses nothing. The cause clears when a later result no longer has it. |
 
 Switch events are emitted only for tcp and udp and only when the controller may write. The ctl balancer has its own events ([§09](#09-ctl-rotation-priority-ctl)).
 
@@ -445,7 +445,7 @@ These follow from the UDP rule ([§06](#06-udp-follows-tcp)). They are not bugs,
 
 A long period of unreadable generation has these effects, all from the code. Every sync ends with `Unknown("gen-unreadable")` facts, so `actual` is empty and the compat files stay unchanged. The mode comes from `lastConfirmed` or the selection ([§08](#08-reported-mode-and-control-health)). Leases stay held, because the `possible` set is unchanged by an unknown fact. Nothing is written, and the ctl step waits (`ctlStepOutcome` does not count `gen-unreadable` as a failure). Reads continue, so the router check X is still stamped. One `override` event "xray generation unreadable; facts discarded, writes deferred" is raised once per cause, also when no write was planned (`Result.GenUnreadable`). When the generation is readable again the refusal clears silently, the facts come from reads again, and each net whose `lost` flag is set emits `override-confirmed`.
 
-A read-only sync (shadow, or the self-check pending) writes nothing and raises no refusal.
+A read-only sync (shadow, or the outbound listing pending) writes nothing and raises no refusal.
 
 > **Why a read cannot overwrite a newer write (S4).** Every balancer RPC runs in the one sync job, one job at a time, and a write is followed by its own read-back in the same job. No read can start before a write and finish after it.
 
