@@ -437,6 +437,12 @@ func (v *View) nextRound(ns *NetView, now time.Time, out []Action, id *uint64) [
 	}
 
 	if p, ok := v.best(ns, r, now); ok {
+		// During a shared outage the active probe can start before recovery
+		// and time out after a candidate passes. Confirm once with a probe
+		// scheduled no earlier than that pass before abandoning the path.
+		if r.Kind == RoundFailover && v.wanDownRecently(now) && !v.misrouted(active, now) && r.ConfirmAt.Before(r.Results[p.Tag].At) {
+			return append(out, RestartRound{ns.Net, r.ID, now, true})
+		}
 		reason := SwitchFailover
 		if r.Kind == RoundFlaky {
 			reason = SwitchFlaky
