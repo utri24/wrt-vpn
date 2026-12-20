@@ -52,7 +52,7 @@ import (
 // steps in which a balancer read failed for that net or the generation was unreadable, and 2 (the boot and the
 // slack of a fault that straddles a step). A repeating event (one per
 // reconcile while a write keeps failing) breaks it.
-var chaosIDs = []string{"I1", "I2", "I2p", "I3", "I4", "I5", "I6", "I7", "I8", "E1", "L1", "L2"}
+var chaosIDs = []string{"I1", "I2", "I2p", "I3", "I4", "I5", "I6", "I7", "I8", "E1", "L1", "L2", "L3"}
 
 // chaosEnabled is the set of invariants TestChaos enforces. An id left out is
 // known red and runs in TestChaosKnownRed (with its seeds in chaosKnownRedSeeds);
@@ -61,7 +61,7 @@ var chaosIDs = []string{"I1", "I2", "I2p", "I3", "I4", "I5", "I6", "I7", "I8", "
 // VPN override passes both).
 var chaosEnabled = map[string]bool{
 	"I1": true, "I2": true, "I2p": true, "I3": true, "I4": true, "I5": true,
-	"I6": true, "I7": true, "I8": true, "E1": true, "L1": true, "L2": true,
+	"I6": true, "I7": true, "I8": true, "E1": true, "L1": true, "L2": true, "L3": true,
 }
 
 // chaosKnownRedSeeds are seeds (at the default 150 steps) that reproduce an
@@ -141,10 +141,14 @@ type chaos struct {
 	restartPending bool
 
 	// incremental cursors
-	evSeq    uint64
-	logSeen  int
-	ovSeen   int
-	violSeen int
+	evSeq          uint64
+	switchEvents   int64
+	failOpenEvents int64
+	observedActual map[string]string
+	observedEvents map[string][]state.Event
+	logSeen        int
+	ovSeen         int
+	violSeen       int
 
 	// I5 chains
 	evTo   map[string]string
@@ -481,6 +485,35 @@ func (c *chaos) checkAll(snap *state.Snapshot) {
 	c.checkI3(snap)
 	c.checkI4()
 	c.checkI5()
+	if c.observedActual == nil {
+		c.observedActual = map[string]string{}
+	}
+	if c.observedEvents == nil {
+		c.observedEvents = map[string][]state.Event{}
+	}
+	for _, net := range []string{"tcp", "udp"} {
+		actual := snap.Selections.Net(net).Actual
+		prev := c.observedActual[net]
+		if actual == "" {
+			continue
+		}
+		if prev != "" && prev != actual {
+			last := prev
+			for _, ev := range c.observedEvents[net] {
+				if ev.From == last {
+					last = ev.To
+				}
+			}
+			if last != actual {
+				c.fail("I5", "%s confirmed %q -> %q without matching switch events", net, prev, actual)
+			}
+		}
+		c.observedActual[net] = actual
+		c.observedEvents[net] = nil
+	}
+	if snap.Counters.Switches != c.switchEvents || snap.Counters.FailOpenCount != c.failOpenEvents {
+		c.fail("I5", "counters switches=%d fail-open=%d, events switches=%d fail-open=%d", snap.Counters.Switches, snap.Counters.FailOpenCount, c.switchEvents, c.failOpenEvents)
+	}
 	c.checkI6()
 	c.checkI7(snap)
 	c.checkI8()
@@ -585,6 +618,14 @@ func (c *chaos) checkI5() {
 		c.evSeq = ev.Seq
 		if ev.Kind != state.KindSwitch && ev.Kind != state.KindFailOpen {
 			continue
+		}
+		if c.observedEvents == nil {
+			c.observedEvents = map[string][]state.Event{}
+		}
+		c.observedEvents[ev.Net] = append(c.observedEvents[ev.Net], ev)
+		c.switchEvents++
+		if ev.Kind == state.KindFailOpen {
+			c.failOpenEvents++
 		}
 		if ev.Net != "tcp" && ev.Net != "udp" {
 			continue
@@ -854,10 +895,22 @@ func chaosExecute(t *testing.T, seed int64, steps int, skip map[int]bool, stopOn
 	// move the selection during recovery; each check compares against the
 	// selection at that instant, after the loop settled. L2: with every path
 	// passing, the real TCP override is not direct by 60 s.
+	probeCursor := c.evSeq
+	firstPass := time.Time{}
 	for i := 1; i <= 24; i++ {
 		e.advance(chaosReconcile)
 		snap := e.status()
+		evs, _, _ := e.ring.Since("inst", probeCursor)
+		for _, ev := range evs {
+			probeCursor = ev.Seq
+			if firstPass.IsZero() && ev.Kind == state.KindProbe && ev.Net == "tcp" && ev.Class == "ok" {
+				firstPass = ev.At
+			}
+		}
 		c.checkAll(snap)
+		if !firstPass.IsZero() && c.realTCP() == "direct" {
+			c.fail("L2", "TCP still direct after first passing TCP probe at %s", firstPass)
+		}
 		if i >= 3 && i <= 12 {
 			if m := c.l1Mismatch(snap); m != "" {
 				c.fail("L1", "not converged %d s after the heal: %s", i*int(chaosReconcile/time.Second), m)
@@ -869,6 +922,29 @@ func chaosExecute(t *testing.T, seed int64, steps int, skip map[int]bool, stopOn
 	}
 	c.checkL1(e.status())
 	c.checkE1()
+	// Exercise one sustained refusal episode and its rearming in the fault run.
+	cursor := c.evSeq
+	for episode := 1; episode <= 2; episode++ {
+		e.host.SetXrayGen("", errors.New("generation unavailable"))
+		e.advance(30 * time.Second)
+		evs, _, _ := e.ring.Since("inst", cursor)
+		count := 0
+		for _, ev := range evs {
+			cursor = ev.Seq
+			if ev.Kind == state.KindError && strings.Contains(ev.Detail, "xray generation unreadable; facts discarded, writes deferred") {
+				count++
+			}
+		}
+		if count != 1 {
+			c.fail("L3", "generation unreadable episode %d produced %d refusal events", episode, count)
+		}
+		c.setHostGen()
+		e.advance(10 * time.Second)
+		evs, _, _ = e.ring.Since("inst", cursor)
+		for _, ev := range evs {
+			cursor = ev.Seq
+		}
+	}
 	// The harness reported the violations itself; do not fail the env cleanup
 	// for an invariant that is known red.
 	e.xr.mu.Lock()
@@ -894,6 +970,9 @@ func (c *chaos) l1Mismatch(snap *state.Snapshot) string {
 }
 
 func (c *chaos) checkL1(snap *state.Snapshot) {
+	if snap.CtlMachine != nil && snap.CtlMachine.Pending != "" {
+		c.fail("L1", "ctl step toward %q still pending after recovery", snap.CtlMachine.Pending)
+	}
 	if m := c.l1Mismatch(snap); m != "" {
 		c.fail("L1", "%s", m)
 	}

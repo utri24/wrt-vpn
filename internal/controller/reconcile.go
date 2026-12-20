@@ -443,6 +443,9 @@ func (l *Loop) ctlTick(now time.Time) {
 		return
 	}
 	l.exec(l.ctl.Tick(planner.CtlInput{Connected: l.ctlHealth == ctlConnected, Since: l.ctlSince}, now), now)
+	// Recheck readiness after cancellation decisions: an acquisition can have
+	// returned before the session became ready, leaving a step waiting.
+	l.ctlResume(nil, now)
 	if at, ok := l.ctl.NextWake(); ok {
 		l.sched.Add("ctl", at, nil)
 	}

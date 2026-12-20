@@ -179,6 +179,7 @@ func TestFinal_F7_CtlUtriStepAcquiresBeforeWrite(t *testing.T) {
 		t.Fatalf("override written before the session was ready: %v", tags)
 	}
 	gu.open(nil)
+	e.settle()
 	e.advanceLoose(2 * time.Second)
 	e.settle()
 	if tags := e.xr.ovTags("priority-ctl"); len(tags) != 1 || tags[0] != "utri-ssh" {
@@ -192,6 +193,7 @@ func TestFinal_F7_CtlUtriAcquireFailureSkipsStep(t *testing.T) {
 	e.ts.setCtlDown(true)
 	e.advanceLoose(75 * time.Second)
 	gu.open(errors.New("ssh down"))
+	e.settle()
 	e.advanceLoose(2 * time.Second)
 	e.settle()
 	tags := e.xr.ovTags("priority-ctl")
@@ -312,6 +314,7 @@ func TestH3_CtlStepCancelledByConnectedControl(t *testing.T) {
 		t.Fatalf("no cancellation event: %v", e.events(state.KindCtl))
 	}
 	gu.open(nil)
+	e.settle()
 	e.advanceLoose(5 * time.Second)
 	e.settle()
 	if tags := e.xr.ovTags("priority-ctl"); len(tags) != 0 {
