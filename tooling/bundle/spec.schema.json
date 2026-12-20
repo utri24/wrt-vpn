@@ -637,6 +637,9 @@
     "public_key": {
      "$ref": "#/definitions/reality_key"
     },
+    "short_id_file": {
+     "$ref": "#/definitions/secret_file"
+    },
     "short_id": {
      "$ref": "#/definitions/short_id"
     },
@@ -683,7 +686,6 @@
     "ipv4",
     "tailnet_ipv4",
     "public_key",
-    "short_id",
     "sni",
     "vision_uuid_file"
    ],
