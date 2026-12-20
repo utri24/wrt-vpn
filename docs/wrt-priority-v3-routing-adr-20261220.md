@@ -303,6 +303,12 @@ diagnosis. Label shadow decisions as simulated.
 
 ## 9. Rollout and acceptance
 
+**Prerequisite.** Complete the [Xray-native routing and controller consolidation evaluation](xray-native-routing-adr-20261220.md)
+before committing to a production backend. Observation and isolated trials
+can proceed now. Use the results to assign responsibility
+for probing and selection. Keep mwan3 unless a separate WAN trial proves a
+replacement meets the safety contract.
+
 | Stage | Deliverable | Gate |
 |---|---|---|
 | P0 | Baseline and dependency model | Measure wire cost, detection latency, false switches and existing failover under identical faults |

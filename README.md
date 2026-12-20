@@ -22,7 +22,7 @@ reverse SSH listener on the relay.
 | --- | --- |
 | `cmd/wrt-priority`, `internal/` | `wrt-priority` v2: the Go controller that probes the paths lazily, drives the Xray `priority-tcp`, `priority-udp` and `priority-ctl` balancers over the Xray API, fails open to direct, and runs the fleet DNS daemon. Standard library only. |
 | `tooling/templates/` | Files that run on the routers: init scripts, configs, shell tools (`wrt-priority` v1 shell controller, `wrt-priority-v2`, `tproxy-capture`, `ts-exit`, `tailscale-control-proxy`, `reverse_ssh`, `utri-socks`, `dns-vpn-endpoint`, `wrt-dns`, `linkmon`). Per-router examples use neutral names (`prod-a`, `lab1`). |
-| `docs/` | Architecture decision records, invariants, the state model and the fleet routing schema. Start with [wrt-priority-fleet-schema.md](docs/wrt-priority-fleet-schema.md) and [the v2 controller ADR](docs/wrt-priority-go-controller-adr-20261215.md). See the [proposed v3 multi-WAN and VPN routing ADR](docs/wrt-priority-v3-routing-adr-20261220.md) for the migration plan. |
+| `docs/` | Architecture decision records, invariants, the state model and the fleet routing schema. Start with [wrt-priority-fleet-schema.md](docs/wrt-priority-fleet-schema.md) and [the v2 controller ADR](docs/wrt-priority-go-controller-adr-20261215.md). See the [proposed v3 multi-WAN and VPN routing ADR](docs/wrt-priority-v3-routing-adr-20261220.md) for the migration plan. Evaluate [Xray-native routing and controller consolidation](docs/xray-native-routing-adr-20261220.md) first. |
 | `skills/codex-review/` | A stateless, read-only Codex review helper for pull requests, plans and issues. |
 | `tooling/bin/public-scan` | Pre-commit scan that keeps real identifiers out of this public repository. |
 
