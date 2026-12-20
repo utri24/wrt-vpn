@@ -439,12 +439,16 @@ func (w *World) Settle() {
 
 // An exit watcher can be inside pidfile I/O when the goroutine dump
 // reports quiescence. Status takes the same mutex as the watcher, so it
-// cannot observe the half-updated state. Drain again if it moved.
+// cannot observe the half-updated state. A closed fake process may also be
+// waiting for its watcher to acquire that mutex; wait for its PID to clear.
 func (w *World) relayChanged() bool {
 	if w.Mgr == nil || w.shadow { // shadow never launches a process or an exit watcher
 		return false
 	}
 	st := (&controller.SessionUtri{M: w.Mgr}).Status()
+	if st.PID != 0 && w.Launch.exited(st.PID) {
+		return true
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.ownerParked == 0 && w.lastSnap != nil && (w.lastSnap.Utri.PID != st.PID || w.lastSnap.Utri.State != st.State)

@@ -288,7 +288,12 @@ func TestUtriSessionExitsAfterReadyIsReacquired(t *testing.T) {
 		t.Fatalf("session never ready with a lease while direct: %+v", w.Mgr.Status())
 	}
 	starts := len(w.Launch.Starts())
+	oldPID := w.Mgr.Status().PID
 	w.Launch.exitAll() // ssh dies by itself (no signal)
+	w.Settle()
+	if st := w.Mgr.Status(); st.PID == oldPID {
+		t.Fatalf("settled before the exit watcher handled PID %d: %+v", oldPID, st)
+	}
 	w.Heal(Utri)
 	if _, ok := w.Until(5*time.Minute, func() bool { return w.Effective(BalTCP) == Utri }); !ok {
 		t.Fatalf("TCP stayed off utri-ssh after the session exited: starts=%d->%d %+v %v",
