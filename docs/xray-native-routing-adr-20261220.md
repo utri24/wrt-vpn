@@ -2,6 +2,9 @@
 
 **Proposed · 2026-12-20 · Development and lab only**
 
+Use the [network failure model](network-failure-model-adr-20261220.md) to freeze
+the fault scenarios and recovery gates before comparing implementations.
+
 ## Decision
 
 Evaluate upstream Xray first. Use an exact commit from upstream `main` for
