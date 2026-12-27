@@ -47,9 +47,10 @@ verified not to open it), the config is swapped, the service restarted and the
 `target` listener ports (default `127.0.0.1:1085/1086`) awaited. Failure restores `previous.json` and
 `previous-address`. On success `address` is written and `address.next` removed.
 
-A `dns` address must then pass a Vision download (v1: its probe inbound; v2:
-`wrt-priority2 probe --standalone`). If it fails, the old address returns and the
-new one is held for an hour.
+A `dns` address must then carry a download through a REALITY path that uses it (v1:
+the probe inbound of any such path, Vision or XHTTP; v2: `wrt-priority2 probe
+--standalone`). If it fails, the old address returns and the new one is held for an
+hour, or until a reboot.
 
 Syslog tag `wrt-dns-vpn-endpoint`:
 `applied <ip> source=push|dns` and `rejected <ip> reason=... source=...`
