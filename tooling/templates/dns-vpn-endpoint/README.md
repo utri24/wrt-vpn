@@ -28,11 +28,16 @@ active; non-zero means rejected and the old endpoint is kept.
 
 1. `address.next` (source `push`). If it equals `address` it only touches
    `address` (age confirmation).
-2. Otherwise nothing happens. There is no DNS fallback since 2026-12-14
-   (issue #14): The hub IP is not published under any hostname.
+2. Last resort (source `dns`), only if `/etc/wrt-endpoint/dns-name` exists. Every
+   5 minutes the active address gets one TLS check. After 3 failures in a row the
+   script resolves that name itself: DoH at Google, then Cloudflare, direct;
+   plain DNS only if neither answers. The active address, a held one and private
+   ranges are ignored. Xray never uses the name. The hub must keep the A record
+   current. Without the file the lookup is off.
+   `refresh --dns-check` shows the state and changes nothing.
 
 A candidate must complete a TLS handshake on both TCP 443 and 8443 with SNI
-`www.example.com` (via `curl --resolve`, no `-k`) that presents a valid public
+the template's `serverName` (exactly one is required, otherwise the run fails) (via `curl --resolve`, no `-k`) that presents a valid public
 certificate for that name; the hub's REALITY inbounds relay unauthenticated
 handshakes to that site. Then
 `@WELCOME_IPV4@` is rendered into `template.json`, `xray run -test` checks the
@@ -42,9 +47,13 @@ verified not to open it), the config is swapped, the service restarted and the
 `target` listener ports (default `127.0.0.1:1085/1086`) awaited. Failure restores `previous.json` and
 `previous-address`. On success `address` is written and `address.next` removed.
 
+A `dns` address must then pass a Vision download (v1: its probe inbound; v2:
+`wrt-priority2 probe --standalone`). If it fails, the old address returns and the
+new one is held for an hour.
+
 Syslog tag `wrt-dns-vpn-endpoint`:
 `applied <ip> source=push|dns` and `rejected <ip> reason=... source=...`
-(`invalid-address`, `endpoint-validation`, `xray-test`, `service-not-ready`).
+(`invalid-address`, `endpoint-validation`, `vision-test`, `xray-test`, `service-not-ready`).
 
 Exit codes of `refresh`: 0 ok/no-op, 1 rejected/failed, 2 bad `target`, 75 lock
 busy (the push entry retries up to ~80 s).
