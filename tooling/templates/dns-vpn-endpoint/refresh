@@ -37,7 +37,8 @@ esac
 config="$R$config"
 mkdir -p "$R/tmp/wrt-resilience"
 exec 7>"$R/tmp/wrt-resilience/endpoint.lock"
-flock -n 7 || exit 75
+# --dns-check takes no lock and never restores: it only reads.
+[ "${1:-}" = --dns-check ] || flock -n 7 || exit 75
 
 pending="$BASE/previous.json"
 # Xray 26.11.9 infers the format from the extension, so the candidate must
@@ -56,7 +57,7 @@ restore() {
  [ "$rc" -ne 0 ] || sync_nft
  return "$rc"
 }
-restore || exit 1
+[ "${1:-}" = --dns-check ] || restore || exit 1
 
 # Print valid public-ish IPv4 addresses from stdin (max 4, unique).
 filter_ips() {
@@ -243,7 +244,8 @@ post_swap() {
 
 # Real traffic through Vision after a dns swap. v2: a standalone probe. v1: a
 # 64 KiB download through the probe inbound of an outbound that uses the pushed
-# address. Returns 0 ok, 1 failed, 2 no way to test.
+# address (any of them: REALITY has then proved it is the hub). Returns 0 ok,
+# 1 failed, 2 no way to test. No new download after 40 s: a waiting push gives up at ~80 s.
 vision_test() {
  ports=
  if ! v2_active; then
@@ -251,12 +253,14 @@ vision_test() {
    | .inbounds[] | select(.tag as $x | $t | index($x) != null) | .port' "$config" 2>/dev/null)
   [ -n "$ports" ] || return 2
  fi
+ started=$(date +%s)
  for _ in 1 2 3 4; do
   if [ -z "$ports" ]; then
    case "$("$V2" probe "$VISION_TAG" --standalone --json 2>/dev/null | probe_fields)" in "class=ok "*) return 0 ;; esac
   else
    for p in $ports; do
     for u in 'https://speed.cloudflare.com/__down?bytes=65536' 'https://testvelocidadmad.orange.es:8080/download?size=65536'; do
+     [ $(($(date +%s) - started)) -lt 40 ] || return 1
      n=$(curl -s --noproxy '' -x "http://127.0.0.1:$p" --connect-timeout 6 --max-time 10 -o /dev/null -w '%{http_code} %{size_download}' "$u" 2>/dev/null)
      [ "$n" != '200 65536' ] || return 0
     done
@@ -333,8 +337,9 @@ for address in $addresses; do
      exit 1
     fi
     [ "$vrc" = 0 ] || logger -t wrt-dns-vpn-endpoint "warning: no Vision probe inbound, $address kept untested"
-    rm -f "$DNSST/fails" "$DNSST/rejected"
+    rm -f "$DNSST/rejected"
    fi
+   rm -f "$DNSST/fails"
    rm -f "$pending"
    # A push that arrived during a dns swap is newer: leave it for the next run.
    [ "$source" = dns ] || rm -f "$BASE/address.next"
