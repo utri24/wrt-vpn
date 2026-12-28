@@ -22,7 +22,8 @@ image packages and bundle rendering (follow-up PRs), any deployment.
   unreachable`. IPv6: pref 901 only (the tunnel is IPv4). They sit before the
   mwan3 (1001 and up) and Tailscale rules, and before the `ts-exit` rule
   `not fwmark 0x4000000 goto`, which would catch this mark too. Priorities differ
-  between routers, so `pref` and `table` are config keys. The mark is a constant, in the
+  between routers, so `pref` and `table` are config keys. A rule
+  of another service at `pref` or `pref + 1` is never deleted: the path stays rejected. The mark is a constant, in the
   controller and in the Xray outbound: a mismatch would bypass rules and guard.
 - Table 7870 holds one route: default via the tunnel interface.
 - Guard: nft table `inet wrt_wg`. Output hook: a packet with bit M whose output

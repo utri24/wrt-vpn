@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"github.com/utri24/wrt-vpn/internal/controller/planner"
 	"strings"
 	"testing"
 	"time"
@@ -379,5 +380,43 @@ func TestNoWGSection(t *testing.T) {
 	e.advance(30 * time.Second)
 	if e.l.wg != nil || e.status().WG != nil {
 		t.Fatal("wg state without a wg section")
+	}
+}
+
+// Both nets on the path: the repair may not outlast the earlier confirmation.
+func TestWGGraceUsesEarlierConfirmation(t *testing.T) {
+	w := newWGEnv(t, opts{}, nil)
+	l := w.l
+	l.start(t.Context())
+	now := w.clk.Now()
+	l.view.Repair, l.view.KernelRejected, l.wg.graceUntil = nil, nil, time.Time{}
+	l.view.TCP.Selected, l.view.UDP.Selected = "wg", "wg"
+	l.view.Apply(planner.OpenRound{Net: planner.NetUDP, ID: 1, Kind: planner.RoundFailover}, now.Add(-10*time.Second))
+	l.view.Apply(planner.OpenRound{Net: planner.NetTCP, ID: 2, Kind: planner.RoundFailover}, now)
+	l.wgGrace(now)
+	limit := l.view.UDP.Round.ConfirmAt.Add(planner.WGGrace)
+	if r := l.view.Repair; r == nil || !r.Until.Equal(limit) {
+		t.Fatalf("repair %+v, want until %v", r, limit)
+	}
+}
+
+// A WAN check made over the previous uplink must not allow an open on the new one.
+func TestWGDiscardsVerificationOnUplinkChange(t *testing.T) {
+	w := newWGEnv(t, opts{}, nil)
+	l := w.l
+	l.start(t.Context())
+	l.pumping = true
+	l.wg.wanSig = "a"
+	now := w.clk.Now()
+	l.wgReopen(Request{reply: make(chan Response, 1)}, now)
+	if l.wg.job != wgVerify {
+		t.Fatalf("job %v, want verify", l.wg.job)
+	}
+	sampled := workResult{gen: l.gen, wg: &wgRes{}}
+	w.set(func() { w.sig, w.wanDown = "b", true })
+	l.wgTick(now.Add(time.Second))
+	l.onWG(sampled, now.Add(time.Second))
+	if l.wg.job != wgVerify {
+		t.Fatalf("job %v after an uplink change, want a new verify", l.wg.job)
 	}
 }

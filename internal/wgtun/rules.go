@@ -2,6 +2,7 @@ package wgtun
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -40,7 +41,12 @@ func (o *Observer) action(w wantRule) []string {
 	return []string{"lookup", strconv.Itoa(o.cfg.Table)}
 }
 
-// rulesAt counts the rules at w's priority that equal w and those that don't.
+// errForeignRule: the priority is taken. The rule is left alone and the path
+// stays unavailable until the config names a free priority.
+var errForeignRule = errors.New("wgtun: an ip rule of another service uses the configured priority")
+
+// rulesAt counts the rules at w's priority that equal w and the other ones
+// with our mark. A rule without our mark is not ours: errForeignRule.
 func (o *Observer) rulesAt(ctx context.Context, w wantRule) (good, other int, err error) {
 	out, err := o.output(ctx, "rule show", "ip", ipArgs(w.v6, "rule", "show")...)
 	if err != nil {
@@ -58,8 +64,10 @@ func (o *Observer) rulesAt(ctx context.Context, w wantRule) (good, other int, er
 		if len(f) >= 4 && f[0] == "from" && f[1] == "all" && f[2] == "fwmark" && isOurMark(f[3]) &&
 			slices.Equal(f[4:], o.action(w)) {
 			good++
-		} else {
+		} else if i := slices.Index(f, "fwmark"); i >= 0 && i+1 < len(f) && isOurMark(f[i+1]) {
 			other++
+		} else {
+			return 0, 0, errForeignRule
 		}
 	}
 	return good, other, nil
@@ -78,6 +86,9 @@ func isOurMark(s string) bool {
 func (o *Observer) rulesOK(ctx context.Context) (bool, error) {
 	for _, w := range o.wantRules() {
 		good, other, err := o.rulesAt(ctx, w)
+		if errors.Is(err, errForeignRule) {
+			return false, nil
+		}
 		if err != nil || good == 0 || other != 0 {
 			return false, err
 		}

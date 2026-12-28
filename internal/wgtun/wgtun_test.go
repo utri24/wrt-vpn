@@ -246,7 +246,7 @@ var faultScenarios = []struct {
 			{Pref: 901, Mark: wgtun.Mark, Mask: wgtun.Mark, Table: "main"},
 			{Pref: 901, Mark: wgtun.Mark, Mask: wgtun.Mark},
 		}
-		e.k.Rules6 = []wgfake.Rule{{Pref: 901, Mark: 0x1, Mask: 0x1, Table: "main"}}
+		e.k.Rules6 = []wgfake.Rule{{Pref: 901, Mark: wgtun.Mark, Mask: wgtun.Mark, Table: "main"}}
 	}},
 	{"guard gone, old address", func(t *testing.T, e *env) {
 		e.open(t)
@@ -633,5 +633,30 @@ func TestUDPOpener(t *testing.T) {
 		if n < 100 || n > 200 || (buf[0] >= 1 && buf[0] <= 4) || int(from.Port()) != port {
 			t.Fatalf("len %d first %d from %d", n, buf[0], from.Port())
 		}
+	}
+}
+
+// A rule of another service at our priority is never deleted.
+func TestForeignRuleIsKept(t *testing.T) {
+	root := t.TempDir()
+	k, err := wgfake.New(root, clock.NewFake(time.Unix(1_800_000_000, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := wgfake.Config(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := wgfake.Rule{Pref: cfg.Pref, Mark: 0x100, Mask: 0x3f00, Table: "1"}
+	k.Rules4 = append(k.Rules4, foreign)
+	tun := wgtun.NewTunnel(wgtun.Options{Config: cfg, Run: k, Root: k.Root()}, k)
+	if _, err := tun.Open(t.Context(), "start"); err == nil {
+		t.Fatal("open succeeded on a taken priority")
+	}
+	if !slices.Contains(k.Rules4, foreign) {
+		t.Fatalf("foreign rule deleted: %+v", k.Rules4)
+	}
+	if st, _ := tun.Check(t.Context()); st.Rules != wgtun.Missing {
+		t.Fatalf("rules %v, want missing", st.Rules)
 	}
 }
