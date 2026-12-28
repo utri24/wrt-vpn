@@ -413,7 +413,8 @@ def wg_errors(spec):
     if wg.get("pref", 900) + 1 >= limit:
         errs.append("wg.pref: pref and pref + 1 must be below %d" % limit)
     # the controller refuses a priority that holds another rule, and it owns its table
-    prefs = {r["priority"] for r in spec.get("ip_rules", [])}
+    # (a rule without a priority gets one from netifd, far above the limit)
+    prefs = {r["priority"] for r in spec.get("ip_rules", []) if "priority" in r}
     if "exit_node" in ts:
         v = ts_exit_values(ts.get("ts_exit", {}))
         prefs |= {v[k] for k in ("p_tailnet", "p_marked", "p_unreach", "p_skip")}

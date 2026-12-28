@@ -168,6 +168,7 @@ class Validation(unittest.TestCase):
         for spec in (mutated(base(), ("wg.pref", 999)),
                      mutated(base(), ("ip_rules.0.priority", 900)), mutated(base(), ("ip_rules.0.priority", 901))):
             self.assertIn("already used by another rule", sem_errs(spec))
+        self.assertEqual(sem_errs(mutated(base(), ("ip_rules.0.priority", DELETE))), "")
         self.assertIn("wg.table: already used", sem_errs(mutated(base(), ("ip_rules.0.lookup", 7870))))
         routes = [{"target": "192.0.2.0/24", "gateway": "192.168.1.2", "table": 7870}]
         self.assertIn("wg.table: already used", sem_errs(mutated(base(), ("lan.routes", routes))))
