@@ -28,6 +28,7 @@ import (
 	"github.com/utri24/wrt-vpn/internal/sysmem"
 	"github.com/utri24/wrt-vpn/internal/tsapi"
 	"github.com/utri24/wrt-vpn/internal/utrisocks"
+	"github.com/utri24/wrt-vpn/internal/wgtun"
 	"github.com/utri24/wrt-vpn/internal/xrayapi"
 )
 
@@ -143,8 +144,20 @@ func buildDeps(cfg *config.Config, shadow bool, clk clock.Clock, rnd *rand.Rand,
 		Route:    egress.RouteChecker{Run: probe.ExecRunner{}},
 		Mem:      memSource(cfg.StateDir),
 	}
+	wgo := wgtun.Options{Run: probe.ExecRunner{}, Clock: clk}
+	if cfg.WG != nil {
+		wgo.Config = *cfg.WG
+		deps.WGWAN = egress.NewWAN(probe.ExecRunner{}, clk, "").Alive
+		if shadow {
+			deps.WGR = wgtun.NewObserver(wgo)
+		}
+	}
 	if shadow {
-		return deps, nil, nil // XrayW and Utri stay nil: isolation by type
+		return deps, nil, nil // XrayW, WGW and Utri stay nil: isolation by type
+	}
+	if cfg.WG != nil {
+		t := wgtun.NewTunnel(wgo, wgtun.UDPOpener{})
+		deps.WGR, deps.WGW = t, t
 	}
 	deps.XrayW = xc
 	deps.Restarter = hoststate.InitScripts{Dir: "/etc/init.d"}

@@ -43,6 +43,7 @@ func (l *Loop) reconcile(now time.Time) {
 	l.kickSync(now)
 	l.syncLeases(now)
 	l.wanChangeTick()
+	l.wgTick(now)
 	l.restartTick(now)
 	l.ctlTick(now)
 }
@@ -73,6 +74,9 @@ func (l *Loop) onRoute(v egress.RouteVerdict, now time.Time) {
 	if v.Kind != egress.Unknown && v.Kind != l.route.Kind {
 		l.route = v
 		l.refreshGates()
+		if v.Kind == egress.Missing && l.hasPath(TSExitTag) {
+			l.view.RejectKernel(TSExitTag, l.clk.Now())
+		}
 	}
 }
 
@@ -218,6 +222,9 @@ func (l *Loop) refreshGates() {
 	l.view.KernelRejected = map[string]string{}
 	if l.route.Kind == egress.Missing && l.hasPath(TSExitTag) {
 		l.view.KernelRejected[TSExitTag] = l.route.Reason
+	}
+	if l.wg != nil && l.wg.rejected != "" {
+		l.view.KernelRejected[l.wg.tag] = l.wg.rejected
 	}
 	for tag, why := range l.disabled {
 		l.view.SelfDisabled[tag] = why

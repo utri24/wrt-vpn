@@ -146,6 +146,9 @@ type Loop struct {
 	memst       memState
 	memInflight bool
 	curlRunning int // running TCP probes (each is one curl child)
+
+	wg       *wgState // nil without a wg path
+	probeSeq uint64   // identifies each probe dispatch
 }
 
 // New builds a Loop. In shadow mode d.XrayW is ignored (forced nil) and a
@@ -164,6 +167,7 @@ func New(d Deps, cfg *config.Config, mode Mode) *Loop {
 	l.log = state.SwitchLogger{W: d.Log, Shadow: mode.Shadow}
 	if mode.Shadow {
 		l.d.XrayW = nil
+		l.d.WGW = nil
 		l.utri = &passiveUtri{host: d.Host, clk: d.Clock}
 	} else if d.Utri != nil {
 		l.utri = d.Utri
@@ -179,6 +183,7 @@ func New(d Deps, cfg *config.Config, mode Mode) *Loop {
 	}
 	l.ctl, l.ctlErr = planner.NewCtl(cfg, cfg.Intervals.CtlDwell.D(), cfg.Intervals.CtlRestartAfter.D())
 	l.restartPol = planner.NewRestartPolicy(cfg.Intervals.ReconnectMinGap.D())
+	l.wg = newWGState(cfg)
 	return l
 }
 
@@ -241,6 +246,7 @@ func (l *Loop) start(ctx context.Context) {
 	l.needSC = true
 	l.sched.Add("reconcile", now, nil)
 	l.sched.Add("heartbeat", now.Add(HeartbeatEvery), nil)
+	l.wgStart(now)
 	if l.d.Mem != nil {
 		l.sched.Add("mem", now, nil)
 	}
@@ -281,6 +287,8 @@ func (l *Loop) onTimer() {
 			l.ctlTick(now)
 		case "discard-flush":
 			l.flushDiscards()
+		case wgGraceKey:
+			l.wgGraceOver(now)
 		}
 	}
 	l.iterate(now)
@@ -421,6 +429,7 @@ func (l *Loop) onRequest(rq Request) {
 				p.ResetBackoff("endpoint-changed")
 			}
 		}
+		l.wgCheckNow(now)
 		l.iterate(now)
 		l.respond(rq.reply, Response{OK: true, Data: g.Endpoint})
 	case OpSelfcheck:
@@ -429,6 +438,8 @@ func (l *Loop) onRequest(rq Request) {
 		l.startSelfcheck()
 	case OpProbe:
 		l.manualProbe(rq, now)
+	case OpWGReopen:
+		l.wgReopen(rq, now)
 	default:
 		l.respond(rq.reply, Response{Err: "unknown op " + strconv.Quote(rq.Op)})
 	}
@@ -455,6 +466,10 @@ func (l *Loop) manualProbe(rq Request, now time.Time) {
 	}
 	if !known {
 		l.respond(rq.reply, Response{Err: fmt.Sprintf("unknown path %q on %s", path, net)})
+		return
+	}
+	if why := l.wgRejection(path); why != "" {
+		l.respond(rq.reply, Response{Err: path + " is rejected (" + why + "); a probe would not test the tunnel"})
 		return
 	}
 	if _, busy := ns.Inflight[path]; busy {
@@ -570,6 +585,8 @@ func (l *Loop) handleResult(r workResult) {
 		l.leases.inflight--
 		l.onUtri(r, now)
 		l.ctlResume(r.err, now)
+	case resWG:
+		l.onWG(r, now)
 	}
 	if r.kind != resDisco && r.kind != resMem {
 		l.iterate(now)
@@ -578,7 +595,7 @@ func (l *Loop) handleResult(r workResult) {
 
 func (l *Loop) onProbe(r workResult, now time.Time) {
 	key := r.act.Net + "/" + r.act.Path
-	if r.cancelled {
+	if l.wgRetired(r.act) || r.cancelled {
 		return
 	}
 	if !l.view.Observe(r.obs, now) {
@@ -602,6 +619,7 @@ func (l *Loop) onProbe(r workResult, now time.Time) {
 		l.ctr.probeErrors++
 	}
 	l.reply(key, Response{OK: true, Data: r.obs})
+	l.wgObserved(r.obs, now)
 }
 
 func (l *Loop) reply(key string, resp Response) {

@@ -110,6 +110,8 @@ type ProbeAction struct {
 	Reason    ProbeReason
 	RoundID   uint64
 	Gen       health.Gen
+	// Seq is set by the owner to tell one dispatch from another (0: not set).
+	Seq uint64
 }
 
 // OpenRound opens a round; Apply creates its state.

@@ -1,0 +1,299 @@
+package planner
+
+import (
+	"math/rand"
+	"testing"
+	"time"
+
+	"github.com/utri24/wrt-vpn/internal/config"
+	"github.com/utri24/wrt-vpn/internal/health"
+)
+
+func TestWGPolicy(t *testing.T) {
+	t0 := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	type step struct {
+		s     int
+		do    string // raise, due, start, ok, fail, notool, hold, pass, tools
+		r     WGReason
+		probe bool // due: a data probe is possible
+		want  bool // due: something is due (of reason r)
+	}
+	raise := func(s int, r WGReason) step { return step{s: s, do: "raise", r: r} }
+	due := func(s int, r WGReason) step { return step{s: s, do: "due", r: r, probe: true, want: true} }
+	wait := func(s int) step { return step{s: s, do: "due", probe: true} }
+	op := func(s int, do string) step { return step{s: s, do: do} }
+	cases := map[string][]step{
+		"nothing pending": {wait(0)},
+		"back-off 0/30/60/120/300/900": {
+			raise(0, WGBroken), due(0, WGBroken), op(0, "start"), op(0, "fail"),
+			raise(1, WGBroken), wait(29), due(30, WGBroken), op(30, "start"), op(30, "fail"),
+			raise(31, WGBroken), wait(89), due(90, WGBroken), op(90, "start"), op(90, "fail"),
+			raise(91, WGBroken), wait(209), due(210, WGBroken), op(210, "start"), op(210, "fail"),
+			raise(211, WGBroken), wait(509), due(510, WGBroken), op(510, "start"), op(510, "fail"),
+			raise(511, WGBroken), wait(900), wait(1409), due(1410, WGBroken), op(1410, "start"), op(1410, "fail"),
+			// A pending failure keeps the level: still 900 s.
+			raise(1411, WGBroken), wait(2100), wait(2309), due(2310, WGBroken),
+		},
+		"a success counts too": {
+			raise(0, WGStart), op(0, "start"), op(0, "ok"),
+			raise(1, WGProbeFailure), wait(29), due(30, WGProbeFailure),
+		},
+		"a change's open counts": {
+			raise(0, WGAddressChange), op(0, "start"), op(0, "ok"),
+			raise(1, WGBroken), wait(29), due(30, WGBroken),
+		},
+		"ten quiet minutes start over": {
+			raise(0, WGBroken), op(0, "start"), op(0, "fail"),
+			raise(30, WGBroken), op(30, "start"), op(30, "ok"),
+			raise(630, WGBroken), due(630, WGBroken), op(630, "start"), op(630, "ok"),
+			raise(631, WGBroken), wait(659), due(660, WGBroken),
+		},
+		"a change resets at most once per 30 s": {
+			raise(0, WGBroken), op(0, "start"), op(0, "fail"),
+			raise(1, WGBroken), wait(2), raise(2, WGWANChange), due(2, WGWANChange), op(2, "start"), op(2, "ok"),
+			// Consumed; the next one within 30 s does not reset.
+			wait(3), raise(10, WGWANChange), wait(31), due(32, WGWANChange), op(32, "start"), op(32, "ok"),
+			raise(33, WGAddressChange), due(33, WGAddressChange),
+		},
+		"address change reported first": {
+			raise(0, WGProbeFailure), raise(0, WGStart), raise(0, WGAddressChange), due(0, WGAddressChange),
+		},
+		"probe reasons wait for a probe": {
+			raise(0, WGProbeFailure), {s: 0, do: "due"}, raise(1, WGBroken),
+			{s: 1, do: "due", r: WGBroken, want: true},
+		},
+		"a passing probe dismisses its reasons only": {
+			raise(0, WGProbeFailure), raise(0, WGStaleHandshake), op(1, "pass"), wait(1),
+			raise(2, WGProbeFailure), raise(2, WGBroken), op(3, "pass"), due(3, WGBroken),
+		},
+		"success drops the old flow's failures": {
+			raise(0, WGStart), op(0, "start"), raise(1, WGProbeFailure), op(2, "ok"), wait(600),
+		},
+		"WAN check failed": {
+			raise(0, WGBroken), due(0, WGBroken), op(0, "hold"), wait(29), due(30, WGBroken),
+			op(30, "start"), op(30, "fail"), raise(31, WGBroken), wait(59), due(60, WGBroken),
+		},
+		"missing command": {
+			raise(0, WGStart), op(0, "start"), op(0, "notool"),
+			raise(1, WGBroken), wait(899), raise(899, WGWANChange), wait(899), due(900, WGWANChange),
+		},
+		"command installed": {
+			raise(0, WGStart), op(0, "start"), op(0, "notool"), raise(1, WGBroken), op(5, "tools"), due(30, WGBroken),
+		},
+	}
+	for name, steps := range cases {
+		t.Run(name, func(t *testing.T) {
+			var p WGPolicy
+			for i, s := range steps {
+				now := at(s.s)
+				switch s.do {
+				case "raise":
+					p.Raise(s.r, now)
+				case "due":
+					r, ok := p.Due(now, s.probe)
+					if ok != s.want || ok && r != s.r {
+						t.Fatalf("step %d at %ds: due=%v %v, want %v %v (level %d, not before %v)",
+							i, s.s, ok, r, s.want, s.r, p.Level(), p.NotBefore().Sub(t0))
+					}
+				case "start":
+					p.Started(now)
+				case "ok":
+					p.Finished(now, true, false)
+				case "fail":
+					p.Finished(now, false, false)
+				case "notool":
+					p.Finished(now, false, true)
+				case "hold":
+					p.Hold(now)
+				case "pass":
+					p.ProbePassed(now)
+				case "tools":
+					p.ToolsPresent()
+				}
+			}
+		})
+	}
+}
+
+// newWG is a harness whose first path, selected on both nets, is a wg path.
+func newWG(t *testing.T) *hh {
+	t.Helper()
+	cfg := mustCfg(t)
+	cfg.Paths = append([]config.Path{{Tag: "wg", Gate: config.GateWG, UDPProbePort: 19254}}, cfg.Paths...)
+	v := NewView(cfg, health.Gen{Xray: "100", Endpoint: 1}, rand.New(rand.NewSource(1)))
+	v.KernelRejected = map[string]string{}
+	return &hh{t: t, v: v, now: t0}
+}
+
+func (h *hh) reject(tag string) {
+	h.v.KernelRejected[tag] = "tunnel incomplete"
+	h.v.RejectKernel(tag, h.now)
+}
+
+// wgFails opens a failover round on the selected wg path: its probe fails and
+// the candidates that were asked pass.
+func (h *hh) wgFails() {
+	h.step()
+	h.tcp("wg", health.ClassPath)
+	h.step()
+	if h.v.TCP.Round == nil {
+		h.t.Fatal("no round")
+	}
+	h.tcp("ts-exit", health.ClassOK)
+}
+
+// During a repair the selected path's round decides nothing; at the end of the
+// grace it switches to the passing candidate at once.
+func TestWGRepairGrace(t *testing.T) {
+	h := newWG(t)
+	h.wgFails()
+	h.v.Repair = &Repair{Tag: "wg", Until: t0.Add(30 * time.Second)}
+	h.reject("wg")
+	for _, at := range []time.Duration{1, 15, 29} {
+		h.at(at * time.Second)
+		acts := h.step()
+		if len(switches(acts, NetTCP)) != 0 || len(of[CloseRound](acts)) != 0 || len(probeSet(acts, NetTCP, ReasonConfirm)) != 0 {
+			t.Fatalf("decided during the grace at %ds: %v", at, acts)
+		}
+	}
+	h.at(30 * time.Second)
+	h.v.RejectKernel("wg", h.now)
+	sw := switches(h.step(), NetTCP)
+	if len(sw) != 1 || sw[0].To != "ts-exit" {
+		t.Fatalf("switches %v", sw)
+	}
+}
+
+// A rejection during an open round completes its confirmation as down.
+func TestWGRejectDuringRound(t *testing.T) {
+	h := newWG(t)
+	h.wgFails()
+	h.at(time.Second)
+	h.reject("wg")
+	sw := switches(h.step(), NetTCP)
+	if len(sw) != 1 || sw[0].To != "ts-exit" {
+		t.Fatalf("switches %v", sw)
+	}
+}
+
+// A held round whose confirmation is re-armed does not wait for a probe of the
+// rejected path.
+func TestWGRejectedNeedsNoConfirmationProbe(t *testing.T) {
+	h := newWG(t)
+	h.wgFails()
+	h.reject("wg")
+	h.v.Apply(RestartRound{Net: NetTCP, ID: h.v.TCP.Round.ID, At: h.now.Add(time.Minute), KeepResults: true}, h.now)
+	sw := switches(h.step(), NetTCP)
+	if len(sw) != 1 || sw[0].To != "ts-exit" {
+		t.Fatalf("switches %v", sw)
+	}
+}
+
+// A rejection drops the path's burst and no new one starts, so it cannot win
+// or be waited for.
+func TestWGRejectDuringBurst(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected = "proxy-welcome"
+	h.step()
+	h.tcp("wg", health.ClassOK)
+	if h.v.TCP.burstFor("wg") == nil {
+		t.Fatal("no burst")
+	}
+	h.reject("wg")
+	if h.v.TCP.burstFor("wg") != nil {
+		t.Fatal("burst kept")
+	}
+	h.tcp("wg", health.ClassOK) // a probe that was already in flight
+	if h.v.TCP.burstFor("wg") != nil {
+		t.Fatal("burst on a rejected path")
+	}
+}
+
+func TestWGUDPReturnSkipsRejected(t *testing.T) {
+	for name, held := range map[string]bool{"rejected": false, "under repair": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newWG(t)
+			h.step()
+			h.obs(NetUDP, "wg", health.ClassOK, "")
+			h.v.KernelRejected["wg"] = "tunnel reopening"
+			if held {
+				h.v.Repair = &Repair{Tag: "wg", Until: t0.Add(time.Minute)}
+			}
+			if got := h.v.udpReturnTarget(&h.v.UDP, h.now); got != "ts-exit" {
+				t.Fatalf("return to %s", got)
+			}
+			// Nothing eligible: the last fallback still avoids the rejected path.
+			for _, p := range h.v.UDP.Chain {
+				if p.Tag != "wg" {
+					p.GateRejected("x")
+					h.v.KernelRejected["x"] = ""
+				}
+				p.State = health.Unavailable
+			}
+			if got := h.v.udpReturnTarget(&h.v.UDP, h.now); got != "ts-exit" {
+				t.Fatalf("fallback %s", got)
+			}
+		})
+	}
+}
+
+func TestWGNoProbeWhileRejected(t *testing.T) {
+	h := newWG(t)
+	h.reject("wg")
+	for i := 0; i < 200; i++ {
+		h.at(time.Duration(i) * 5 * time.Second)
+		for _, p := range of[ProbeAction](h.step()) {
+			if p.Path == "wg" {
+				t.Fatalf("probe %+v", p)
+			}
+			h.obs(p.Net, p.Path, health.ClassOK, "")
+		}
+	}
+}
+
+func TestWGResetFlow(t *testing.T) {
+	h := newWG(t)
+	h.wgFails()
+	h.at(time.Second)
+	h.v.ResetFlow("wg", h.now)
+	if _, ok := h.v.TCP.path("wg").Ledger.Latest(); ok {
+		t.Fatal("evidence kept")
+	}
+	if r := h.v.TCP.Round; r.ConfirmDone || !r.ConfirmAt.Equal(h.now) {
+		t.Fatalf("round %+v", r)
+	}
+	if !probeSet(h.step(), NetTCP, ReasonConfirm)["wg"] {
+		t.Fatal("no confirmation at once")
+	}
+
+	// Unselected: the recovery probe comes early, at most once per gap.
+	h = newWG(t)
+	h.v.TCP.Selected = "proxy-welcome"
+	h.v.TCP.NextRecovery = t0.Add(time.Hour)
+	h.v.ResetFlow("wg", h.now)
+	if !h.v.TCP.NextRecovery.Equal(t0) {
+		t.Fatalf("recovery at %v", h.v.TCP.NextRecovery)
+	}
+	h.v.TCP.NextRecovery = t0.Add(time.Hour)
+	h.at(30 * time.Second)
+	h.v.ResetFlow("wg", h.now)
+	if !h.v.TCP.NextRecovery.Equal(t0.Add(time.Hour)) {
+		t.Fatal("second early recovery inside the gap")
+	}
+}
+
+func TestWGRetire(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected = "proxy-welcome"
+	h.step()
+	if h.v.TCP.RecoveryOpen == 0 || !h.v.TCP.busy("wg") {
+		t.Fatal("no recovery probe")
+	}
+	open := h.v.TCP.RecoveryOpen
+	h.v.Retire(NetTCP, "wg", h.now)
+	h.v.Retire(NetTCP, "wg", h.now)
+	if h.v.TCP.busy("wg") || h.v.TCP.RecoveryOpen != open-1 {
+		t.Fatalf("in flight %v, open %d", h.v.TCP.busy("wg"), h.v.TCP.RecoveryOpen)
+	}
+}

@@ -63,6 +63,9 @@ type fakeProber struct {
 	// closed when the first probe for it enters run (before it blocks).
 	blocked atomic.Int64
 	started map[string]chan struct{}
+	// pass, when it says false for a path, turns a passing probe into a path
+	// failure (the tunnel model of the wg path).
+	pass func(path string) bool
 }
 
 // startSignal returns a channel that is closed once a probe for path has
@@ -112,7 +115,11 @@ func (p *fakeProber) run(ctx context.Context, key, path string) probe.Result {
 	if uc, ok := p.udpCls[path]; ok && strings.HasPrefix(key, "udp:") {
 		c = uc
 	}
+	pass := p.pass
 	p.mu.Unlock()
+	if pass != nil && c == health.ClassOK && !pass(path) {
+		c = health.ClassPath
+	}
 	if g != nil {
 		p.blocked.Add(1)
 		select {
@@ -623,6 +630,7 @@ type opts struct {
 	cfg    func(*config.Config)
 	dial   func(context.Context, string) error
 	pre    func(*env)
+	deps   func(*env, *Deps)
 }
 
 type env struct {
@@ -667,6 +675,9 @@ func newLoop(t *testing.T, o opts) *env {
 	}
 	if d.ProbeDial == nil {
 		d.ProbeDial = func(context.Context, string) error { return nil }
+	}
+	if o.deps != nil {
+		o.deps(e, &d)
 	}
 	e.l = New(d, cfg, Mode{Shadow: o.shadow})
 	// Every scenario that uses the fake Xray asserts the fail-open invariant.

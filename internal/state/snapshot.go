@@ -62,6 +62,23 @@ type Snapshot struct {
 	// Mem is the host memory view, nil until the first sample (and when the
 	// controller has no memory source).
 	Mem *Mem `json:"mem,omitempty"`
+	// WG is the tunnel of the wg path, nil when the config has none.
+	WG *WG `json:"wg,omitempty"`
+}
+
+// WG is the telemetry of the tunnel. It carries no address and no key.
+type WG struct {
+	// State is unknown, ready, incomplete, unavailable (a command or the
+	// kernel module is missing), verifying or opening.
+	State    string     `json:"state"`
+	Port     int        `json:"port,omitempty"`
+	OpenedAt *time.Time `json:"opened_at,omitempty"`
+	// HandshakeAgeS is from the last check; absent: no handshake.
+	HandshakeAgeS *int64 `json:"handshake_age_s,omitempty"`
+	Opens         int64  `json:"opens"`
+	LastReason    string `json:"last_reason,omitempty"`
+	// Level counts the opens the back-off remembers.
+	Level int `json:"level"`
 }
 
 // CtlMachine is the telemetry of the priority-ctl rotation machine.

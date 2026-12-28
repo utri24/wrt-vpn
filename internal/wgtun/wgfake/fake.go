@@ -706,3 +706,58 @@ func (k *Kernel) nft(args []string) (string, error) {
 	k.guard, k.guarded = g, true
 	return "", nil
 }
+
+// Flow reports the flow marked IPv4 traffic uses: ok when it leaves by an up
+// interface that has one peer.
+func (k *Kernel) Flow() (port int, endpoint netip.AddrPort, ok bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	dev, leaves := k.egress(false, wgtun.Mark, false)
+	l := k.Links[dev]
+	if !leaves || l == nil || !l.Up || len(l.Peers) != 1 {
+		return 0, netip.AddrPort{}, false
+	}
+	for _, p := range l.Peers {
+		endpoint = p.Endpoint
+	}
+	return l.Port, endpoint, true
+}
+
+// Touch is a keepalive answered now on every up interface.
+func (k *Kernel) Touch() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, l := range k.Links {
+		if l.Up {
+			for _, p := range l.Peers {
+				p.Handshake = k.clk.Now()
+			}
+		}
+	}
+}
+
+// DeleteLinks removes every tunnel interface and the routes through them.
+func (k *Kernel) DeleteLinks() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for name := range k.Links {
+		delete(k.Links, name)
+		for t, dev := range k.Routes {
+			if dev == name {
+				delete(k.Routes, t)
+			}
+		}
+	}
+	_ = k.writeSockets()
+}
+
+// DropRoutes removes every route but the main table's.
+func (k *Kernel) DropRoutes() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for t := range k.Routes {
+		if t != "main" {
+			delete(k.Routes, t)
+		}
+	}
+}

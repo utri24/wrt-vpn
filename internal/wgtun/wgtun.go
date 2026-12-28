@@ -48,6 +48,9 @@ const (
 var (
 	// ErrUnavailable: a tool or the kernel module is not installed.
 	ErrUnavailable = errors.New("wgtun: tool or kernel module missing")
+	// ErrNoTool is the ErrUnavailable of a command that is not installed: no
+	// later call can create it.
+	ErrNoTool = fmt.Errorf("%w: command", ErrUnavailable)
 	// ErrAddressFile: the address file holds no usable IPv4 address.
 	ErrAddressFile = errors.New("wgtun: no usable hub address in the address file")
 	// ErrLinkNotDown: a failed Open could not make sure the link is down.
@@ -174,7 +177,7 @@ func (o *Observer) exec(ctx context.Context, name string, args ...string) (stdou
 	}
 	switch {
 	case errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist):
-		err = fmt.Errorf("%w: %s", ErrUnavailable, name)
+		err = fmt.Errorf("%w: %s", ErrNoTool, name)
 	case err != nil:
 		err = fmt.Errorf("wgtun: %s: %w", name, err)
 	}

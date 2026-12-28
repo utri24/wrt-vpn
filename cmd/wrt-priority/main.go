@@ -2,7 +2,7 @@
 //
 //	run [--config F] [--shadow]            the daemon
 //	status [--json] | events --since I:N | once | probe <tag> | selfcheck |
-//	endpoint-changed                       clients of the control socket
+//	endpoint-changed | wg-reopen           clients of the control socket
 //	dns run|prepare|status|check-config    fleet DNS policy daemon (ADR: fleet-dns)
 //	version
 package main
@@ -25,7 +25,7 @@ const (
 	exitNoDaemon     = 3
 	exitUsage        = 2
 	exitFailure      = 1
-	usageText        = "usage: wrt-priority <run|status|events|once|probe|selfcheck|endpoint-changed|dns|version> [flags]"
+	usageText        = "usage: wrt-priority <run|status|events|once|probe|selfcheck|endpoint-changed|wg-reopen|dns|version> [flags]"
 	endpointChangedM = "wrt-priority: endpoint-changed: daemon not running, nothing to notify"
 )
 
@@ -42,7 +42,7 @@ func run(args []string) int {
 		return 0
 	case "run":
 		return runDaemon(rest)
-	case "status", "events", "once", "probe", "selfcheck", "endpoint-changed":
+	case "status", "events", "once", "probe", "selfcheck", "endpoint-changed", "wg-reopen":
 		return runClient(args[0], rest)
 	case "dns":
 		return dnsCmd(rest)

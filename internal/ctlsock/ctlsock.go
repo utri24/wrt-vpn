@@ -35,6 +35,7 @@ const (
 	OpProbe           = controller.OpProbe
 	OpSelfcheck       = controller.OpSelfcheck
 	OpEndpointChanged = controller.OpEndpointChanged
+	OpWGReopen        = controller.OpWGReopen
 )
 
 // Timeouts per op.
@@ -207,7 +208,7 @@ func (s *Server) Dispatch(ctx context.Context, req Request) Response {
 	switch req.Op {
 	case OpEvents:
 		return s.events(req)
-	case OpStatus, OpOnce, OpProbe, OpSelfcheck, OpEndpointChanged:
+	case OpStatus, OpOnce, OpProbe, OpSelfcheck, OpEndpointChanged, OpWGReopen:
 	default:
 		return Response{Err: fmt.Sprintf("unknown op %q", req.Op)}
 	}
