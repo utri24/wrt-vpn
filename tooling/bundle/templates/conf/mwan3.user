@@ -13,7 +13,7 @@ connected|disconnected) ;;
 *) exit 0 ;;
 esac
 
-case "${INTERFACE:-}:${ACTION:-}" in
+@WG_REOPEN@case "${INTERFACE:-}:${ACTION:-}" in
 @EVENTS@
 esac
 

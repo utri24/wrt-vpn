@@ -67,6 +67,7 @@ bad_paths() {
 		ok[n++] = "^etc/wrt-priority\\.json$"
 		ok[n++] = "^etc/wrt-priority/" seg "$"
 		ok[n++] = "^etc/wrt-endpoint/" seg "$"
+		ok[n++] = "^etc/wrt-wg/key$"
 		ok[n++] = "^etc/wrt-capture\\.conf$"
 		ok[n++] = "^etc/wrt-dns\\.json$"
 		ok[n++] = "^etc/utri-socks\\.conf$"

@@ -386,6 +386,35 @@ def firewall_rule_errors(spec):
     return errs
 
 
+# firewall mark of the tunnel traffic (internal/wgtun Mark); also its mask
+WG_MARK = 134217728  # 0x8000000
+# routing tables the controller refuses for wg (internal/config reservedTables)
+WG_RESERVED_TABLES = (52, 100) + SYSTEM_TABLES
+# first ip rule priority mwan3 uses
+MWAN3_FIRST_PRIORITY = 1001
+
+
+def wg_errors(spec):
+    wg = spec.get("wg")
+    if not wg:
+        return []
+    errs = []
+    if "hub" not in spec:
+        errs.append("wg: needs the hub section")
+    if wg.get("table") in WG_RESERVED_TABLES:
+        errs.append("wg.table: reserved table")
+    # two rules, pref and pref + 1, ahead of the mwan3, Tailscale and ts-exit rules
+    limit = MWAN3_FIRST_PRIORITY
+    ts = spec.get("tailscale", {})
+    if "exit_node" in ts:
+        limit = min(limit, ts_exit_values(ts.get("ts_exit", {}))["p_skip"])
+    if wg.get("pref", 900) + 1 >= limit:
+        errs.append("wg.pref: pref and pref + 1 must be below %d" % limit)
+    if int(spec.get("mwan3", {}).get("mmx_mask", "0"), 0) & WG_MARK:
+        errs.append("mwan3.mmx_mask: overlaps the mark of the wg path (0x%x)" % WG_MARK)
+    return errs
+
+
 def check_semantics(spec):
     """Cross-field rules the schema cannot express. Messages name fields only."""
     errs = []
@@ -450,6 +479,7 @@ def check_semantics(spec):
     errs += route_errors(spec)
     errs += ip_rule_errors(spec)
     errs += ts_exit_errors(spec)
+    errs += wg_errors(spec)
     errs += mwan3_errors(spec)
     errs += network_namespace_errors(spec)
     errs += metric_errors(spec)
@@ -500,6 +530,11 @@ def path_order(spec):
         raise BundleError("paths.order: duplicate tag")
     if not order:
         raise BundleError("paths.order: no path available (configure hub or relay.socks)")
+    if "wg" in spec:
+        position = spec["wg"].get("position", 1)
+        if position > len(order) + 1:
+            raise BundleError("wg.position: beyond the end of the path order")
+        order = order[:position - 1] + ["wg"] + order[position - 1:]
     return order
 
 
@@ -517,6 +552,7 @@ _VALID = {
     "pin": re.compile(r"[0-9]{4,8}"),
     "word": re.compile(r"[A-Za-z0-9._@%+=-]{1,128}"),
     "encryption": re.compile(r"[A-Za-z0-9._+/=-]{1,2048}"),
+    "wgkey": re.compile(load_schema()["definitions"]["wg_key"]["pattern"]),
 }
 
 
@@ -550,7 +586,7 @@ class Secrets:
             text = raw.decode("ascii")
         except UnicodeDecodeError:
             raise BundleError("%s: secret file must be ASCII text" % field)
-        single = kind in ("short_id", "uuid", "wifikey", "tskey", "hash", "word", "encryption", "pin")
+        single = kind in ("short_id", "uuid", "wifikey", "tskey", "hash", "word", "encryption", "pin", "wgkey")
         value = text.rstrip("\n") if single else text
         if single and ("\n" in value or "\r" in value):
             raise BundleError("%s: must be a single line" % field)

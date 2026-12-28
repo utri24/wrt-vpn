@@ -37,7 +37,7 @@ Python in use; compare archives built with one toolchain (or compare `content_sh
 JSON; unknown keys are rejected. Values are checked by regex (addresses, MAC, ports, names);
 anything with quotes, newlines or shell metacharacters is refused, never escaped. All `*_file`
 values are relative paths below `--secrets-dir`. Golden examples:
-[testdata/spec.json](testdata/spec.json) (full), [testdata/spec-lte.json](testdata/spec-lte.json) (a QMI modem with
+[testdata/spec.json](testdata/spec.json) (full), [testdata/spec-wg.json](testdata/spec-wg.json) (the same plus `wg`), [testdata/spec-lte.json](testdata/spec-lte.json) (a QMI modem with
 mwan3 failover, ts-exit priorities, pinned routes and ip rules; all fake values) and
 [testdata/spec-minimal.json](testdata/spec-minimal.json) (management only).
 
@@ -57,6 +57,7 @@ mwan3 failover, ts-exit priorities, pinned routes and ip rules; all fake values)
 | `hub` | `ipv4`, `tailnet_ipv4`, REALITY `public_key`, exactly one of `short_id_file` (mode 0600, one line of 0–16 lowercase hex digits in pairs) or inline `short_id`, `sni`, `vision_uuid_file`, `ts_nano_uuid_file`, optional `ts_nano_encryption_file`, `vision_port`, `ts_nano_port`, `xhttp` {`enabled`, `port`, `path`}. Renders Xray, `wrt-priority.json`, `wrt-capture.conf` and the `wrt-endpoint` files. |
 | `tailscale` | Enrolment: `identity: keep` needs a `--carry-over` archive containing `etc/tailscale/tailscaled.state`; `identity: fresh` needs `auth_key_file`. `port`, `auth_key_file`, `hostname`, `exit_node` (adds the `ts-exit` path and the cron line), `force_derp`, `accept_routes`, `advertise_exit_node`, `advertise_routes`. `ts_exit` {`p_tailnet`, `p_marked`, `p_unreach`, `p_skip`, `skip_target`} (integers 1-32766, each optional; needs `exit_node`) writes `/etc/wrt-ts-exit.conf` with the given keys only (the init defaults are 5255, 5260, 5261, 5265 and 32766); effective values (defaults included) must satisfy `p_tailnet` < `p_marked` < `p_unreach` < `p_skip` < `skip_target` (the order `wrt-ts-exit` installs its rules in). `p_skip` must also be below 5270, Tailscale's stock table-52 catch-all rule. Needs `hub`. |
 | `paths.order` | Order of `ts-exit`, `proxy-welcome`, `ts-nano`, `utri-ssh` (default: ts-exit if any, then the others in that order). The first path is the initial `priority-tcp` selector. |
+| `wg` | Optional kernel WireGuard path to the hub ([plan](../../docs/plans/wg-path.md)); needs `hub` (the tunnel goes to the address in `/etc/wrt-endpoint/address`). Required: `address` (IPv4 CIDR of the router in the tunnel), `peer_public_key` (the hub's), `endpoint_port`, `private_key_file` (one base64 line; written to `/etc/wrt-wg/key`, mode 600). Optional: `mtu` (1280-1420), `table` (not 52, 100, 253-255), `pref` (`pref` + 1 must be below 1001, mwan3's first rule, and below `ts_exit.p_skip` with an exit node), `position` of the path in the order (1-5, default 1, first; `wg` is not named in `paths.order`). The controller defaults apply to omitted keys (1420, 7870, 900). Renders the `wg` path and section of `wrt-priority.json`, the Xray outbound `wg` (mark `0x8000000`), its probe user and UDP probe inbound (port 19254), and with `mwan3` a `wrt-priority2 wg-reopen` call in `/etc/mwan3.user` on uplink events. The balancers start as they would without `wg`, and `wg` is never in `ctl_rotation`. Set `image_min` to an image that has the WireGuard packages: an older one refuses the key file. |
 | `capture` | `src_exclude_v4`, `health_mode` (`local` default, or `e2e`). |
 | `dns` | `profile` `standard` (the `wrt-dns` template) with `overrides` {`rescue_allowed`, `rescue`}; also writes the dnsmasq options. |
 | `extra_nft` | Named snippets: `tailscale-mss`, `camera-wan-only` (with `ip`, which is also added to the capture `src_exclude_v4`), `modem-ttl` (with `device`, an interface name, and `ttl` 1-255, default 65: sets the IPv4 TTL of packets leaving through `device`; `13-modem-ttl.nft`). `force-derp` follows `tailscale.force_derp`. |
@@ -80,7 +81,7 @@ default plus the `tailscale` zone (device `tailscale0`, input/output/forward ACC
 `tailscale` (settings and a `prefs` section read by `wrt-vpn-services`), `wireless`; plus
 `/etc/xray/config.json`, `/etc/wrt-endpoint/{target,template.json,address}`,
 `/etc/xray-ts/config.json`, `/etc/wrt-priority.json`, `/etc/wrt-capture.conf`,
-`/etc/wrt-dns.json`, `/etc/utri-socks.conf`, `/etc/config/wrt_lte`, `/etc/config/mwan3`, `/etc/mwan3.user`, `/etc/wrt-ts-exit.conf` and the SSH key files. Templates are under
+`/etc/wrt-dns.json`, `/etc/wrt-wg/key`, `/etc/utri-socks.conf`, `/etc/config/wrt_lte`, `/etc/config/mwan3`, `/etc/mwan3.user`, `/etc/wrt-ts-exit.conf` and the SSH key files. Templates are under
 [templates/](templates/); fleet files reused as profiles come from `tooling/templates/`.
 IPv6 on the WAN is out of scope for v1 (no `wan6`). Static WAN is out of scope.
 
@@ -112,7 +113,7 @@ transfer).
 
     python3 -m unittest discover -s tooling/bundle/tests
 
-Covers schema validation, rendering, golden files (`testdata/golden`, `testdata/golden-lte`; regenerate with
+Covers schema validation, rendering, golden files (`testdata/golden`, `testdata/golden-lte`, `testdata/golden-wg`; regenerate with
 `WRT_BUNDLE_UPDATE_GOLDEN=1` and review the diff), placeholders, dependency table, determinism,
 secrets never in output, the path list shared with `wrt-bundle-apply`, carry-over and
 `collect-identity` (with a fake `ssh`). Fake secrets are created by `testdata/make-secrets` at

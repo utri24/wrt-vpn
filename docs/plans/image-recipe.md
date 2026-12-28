@@ -153,6 +153,8 @@ Start from lab2's 25.12.2 `/etc/apk/world` (issue #2 comment, committed as
   umbim kmod-usb-net-cdc-ether kmod-usb-net-rndis kmod-usb-net-cdc-ncm
   kmod-usb-serial-option kmod-usb-acm wwan`.
 
+- WireGuard path ([wg-path.md](wg-path.md)): `kmod-wireguard wireguard-tools`.
+
 `removed.txt` lists every package of the lab2 list that is not in the image, with a
 reason; `check-image` fails if a lab2 package is in neither file.
 
@@ -216,7 +218,7 @@ outside the kept `/etc/wrt-vpn/`.
 
 `/etc/wrt-vpn/` (bundle-written config and state, incl. `enabled-services`), `/etc/xray/`, `/etc/xray-ts/`,
 `/etc/wrt-priority.json`, `/etc/wrt-priority/`, `/etc/wrt-capture.conf`,
-`/etc/wrt-endpoint/`, `/etc/utri-socks.conf`, `/etc/wrt-ts-exit.conf`, `/etc/wrt-dns.json`
+`/etc/wrt-endpoint/`, `/etc/wrt-wg/`, `/etc/utri-socks.conf`, `/etc/wrt-ts-exit.conf`, `/etc/wrt-dns.json`
 (bundle-managed; the image ships a default copy),
 `/etc/ssh/` (router keys for relay and SOCKS),
 `/etc/tailscale/` (node state), `/etc/dropbear/` (host keys, authorized_keys),

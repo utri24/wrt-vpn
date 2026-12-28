@@ -39,6 +39,12 @@ def lte_spec():
         return json.load(f)
 
 
+def wg_spec():
+    """spec-lte plus the wg section."""
+    with open(os.path.join(TESTDATA, "spec-wg.json")) as f:
+        return json.load(f)
+
+
 def minimal_spec():
     with open(os.path.join(TESTDATA, "spec-minimal.json")) as f:
         return json.load(f)

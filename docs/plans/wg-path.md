@@ -179,3 +179,7 @@ handshake_age_s, opens, last_reason, level. No keys and no hub address.
 ## Rollout (after separate approval, not in this PR)
 
 Hub service, image packages, bundle support, then lab shadow, then lab active.
+
+Image packages (`kmod-wireguard`, `wireguard-tools`) and bundle support (the `wg`
+spec section, [tooling/bundle](../../tooling/bundle/README.md)) are in the tree; no
+image with them has been released.

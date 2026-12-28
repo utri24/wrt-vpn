@@ -576,6 +576,15 @@ else
 	fail "QMI/mwan3 golden bundle fixture missing"
 fi
 reset_bundle_state
+if [ -f "$FX/golden-wg.tgz" ]; then
+	apply --force-router "$FX/golden-wg.tgz"; rc=$?
+	[ $rc -eq 0 ] && [ "$(perm /etc/wrt-wg/key)" = rw------- ] && sh -n /etc/mwan3.user \
+		&& ok "the wg bundle applies (tunnel key mode 600, mwan3.user parses)" || { fail "wg bundle rejected"; cat /tmp/apply.out; }
+else
+	fail "wg golden bundle fixture missing"
+fi
+reset_bundle_state
+rm -rf /etc/wrt-wg
 
 for f in hotplug-net-rename-wwan qmi-bearer-reset.init qmi-lte-watchdog.init qmi-lte-recover wrt-ts-reconnect; do
 	expect "lte-qmi/$f has valid shell syntax" sh -n /templates/lte-qmi/$f
