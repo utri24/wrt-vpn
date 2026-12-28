@@ -17,6 +17,7 @@ import (
 	"github.com/utri24/wrt-vpn/internal/probe"
 	"github.com/utri24/wrt-vpn/internal/state"
 	"github.com/utri24/wrt-vpn/internal/tsapi"
+	"github.com/utri24/wrt-vpn/internal/wgtun"
 	"github.com/utri24/wrt-vpn/internal/xrayapi"
 )
 
@@ -129,6 +130,14 @@ type Deps struct {
 	// a failure means the router's own uplink is down, never a path failure.
 	// Nil disables the guard. Read-only: shadow runs it too.
 	WANCheck func(ctx context.Context, url string) error
+	// WGR reads and WGW writes the tunnel of the wg path; they are used only
+	// with a wg section. WGW is ignored (forced nil) in shadow mode. Without
+	// WGR the path stays rejected.
+	WGR wgtun.Reader
+	WGW wgtun.Writer
+	// WGWAN is the WAN check before a tunnel is opened: not bound to a device,
+	// so it goes where the tunnel's own packets go. Nil: not checked.
+	WGWAN func(ctx context.Context, url string) error
 	// Route, when set, checks the ts-exit kernel route (nil: not checked).
 	Route RouteSource
 	Pub   *state.Publisher
@@ -184,6 +193,7 @@ const (
 	OpProbe           = "probe"
 	OpEndpointChanged = "endpoint-changed"
 	OpSelfcheck       = "selfcheck"
+	OpWGReopen        = "wg-reopen"
 )
 
 // Request is one operator or hook request, answered by the owner.

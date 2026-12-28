@@ -124,6 +124,7 @@ func (l *Loop) snapshot(now time.Time) *state.Snapshot {
 	c.FailuresByClass = copyMap(l.ctr.byClass)
 	s.Outbound = state.Outbound{XrayGen: l.statsGen, Uplink: copyMap(l.outUp), Down: copyMap(l.outDn)}
 	s.Mem = l.memSnapshot()
+	s.WG = l.wgSnapshot()
 	s.Process = state.Process{UptimeS: int64(now.Sub(l.started).Seconds()), RSSKB: l.selfRSSKB()}
 	return s
 }

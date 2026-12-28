@@ -6,6 +6,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,6 +80,7 @@ func (t *Target) UnmarshalJSON(b []byte) error {
 const (
 	GateTailscale  = "tailscale"
 	GateUtriPrefix = "utri-socks:"
+	GateWG         = "wg"
 )
 
 // ProbeInbound is the Xray loopback inbound used for probes.
@@ -142,6 +144,21 @@ type Utri struct {
 	DrainMax     Duration `json:"drain_max"`
 }
 
+// WG configures the kernel WireGuard tunnel behind the path with gate "wg".
+type WG struct {
+	Interface     string `json:"interface"`
+	Address       string `json:"address"` // IPv4 prefix of the tunnel interface
+	PeerPublicKey string `json:"peer_public_key"`
+	// PrivateKeyFile is handed to `wg` by path; the key is never read here.
+	PrivateKeyFile string `json:"private_key_file"`
+	EndpointFile   string `json:"endpoint_file"` // holds the hub IPv4 address
+	EndpointPort   int    `json:"endpoint_port"`
+	MTU            int    `json:"mtu"`
+	Table          int    `json:"table"`
+	// Pref is the first of two consecutive ip rule priorities.
+	Pref int `json:"pref"`
+}
+
 // Config is the controller configuration.
 type Config struct {
 	XrayAPI         string `json:"xray_api"`
@@ -177,6 +194,7 @@ type Config struct {
 	FailbackBurst     int      `json:"failback_burst"`
 	FailbackSpacing   Duration `json:"failback_spacing"`
 	Utri              Utri     `json:"utri"`
+	WG                *WG      `json:"wg,omitempty"`
 	ControlDest       string   `json:"control_destination"`
 	HeartbeatDeadline Duration `json:"heartbeat_deadline"`
 	RingSize          int      `json:"ring_size"`
@@ -270,6 +288,15 @@ func (c *Config) ApplyDefaults() {
 		iv.UtriStopAfter = u.StopAfter
 	}
 	d(&u.DrainMax, 120*time.Second)
+
+	if w := c.WG; w != nil {
+		s(&w.Interface, "wgvpn")
+		s(&w.PrivateKeyFile, "/etc/wrt-wg/key")
+		s(&w.EndpointFile, "/etc/wrt-endpoint/address")
+		i(&w.MTU, 1420)
+		i(&w.Table, 7870)
+		i(&w.Pref, 900)
+	}
 }
 
 // Load reads path, strictly decodes it, applies defaults and validates.
@@ -341,6 +368,7 @@ func (c *Config) Validate() error {
 		probePort, _ = strconv.Atoi(p)
 	}
 	hasTailnet, hasUtri := false, false
+	wgTag := ""
 	for k := range c.Paths {
 		p := &c.Paths[k]
 		if p.Tag == "" {
@@ -354,6 +382,11 @@ func (c *Config) Validate() error {
 		case p.Gate == "":
 		case p.Gate == GateTailscale:
 			hasTailnet = true
+		case p.Gate == GateWG:
+			if wgTag != "" {
+				return fmt.Errorf("paths[%d].gate: only one %q path allowed, %q already has it", k, GateWG, wgTag)
+			}
+			wgTag = p.Tag
 		case isUtriGate(p.Gate):
 			hasUtri = true
 			addr := strings.TrimPrefix(p.Gate, GateUtriPrefix)
@@ -364,7 +397,7 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("paths[%d].gate: %q does not match utri.socks_addr %q", k, p.Gate, c.Utri.SocksAddr)
 			}
 		default:
-			return fmt.Errorf("paths[%d].gate: %q must be \"\", %q or %q<host:port>", k, p.Gate, GateTailscale, GateUtriPrefix)
+			return fmt.Errorf("paths[%d].gate: %q must be \"\", %q, %q or %q<host:port>", k, p.Gate, GateTailscale, GateWG, GateUtriPrefix)
 		}
 		if isUtriGate(p.Gate) {
 			if p.UDPProbePort != 0 {
@@ -385,6 +418,18 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("paths[%d].udp_probe_port: %d collides with probe_inbound.addr", k, p.UDPProbePort)
 		}
 		ports[p.UDPProbePort] = p.Tag
+	}
+
+	// wg.
+	switch {
+	case wgTag != "" && c.WG == nil:
+		return fmt.Errorf("wg: required by path %q (gate %q)", wgTag, GateWG)
+	case wgTag == "" && c.WG != nil:
+		return fmt.Errorf("wg: set but no path has gate %q", GateWG)
+	case c.WG != nil:
+		if err := c.WG.validate(); err != nil {
+			return err
+		}
 	}
 
 	// last_resort.
@@ -431,6 +476,9 @@ func (c *Config) Validate() error {
 		}
 		if p.Gate == GateTailscale {
 			return fmt.Errorf("ctl_rotation[%d]: tailnet path %q cannot carry its own coordination", k, t)
+		}
+		if p.Gate == GateWG {
+			return fmt.Errorf("ctl_rotation[%d]: %q path %q cannot be in the rotation", k, GateWG, t)
 		}
 	}
 
@@ -543,6 +591,57 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// reservedTables are the kernel's own tables, Tailscale's and ts-exit's.
+var reservedTables = map[int]bool{0: true, 52: true, 100: true, 253: true, 254: true, 255: true}
+
+func (w *WG) validate() error {
+	if !validIfName(w.Interface) {
+		return fmt.Errorf("wg.interface: %q is not a usable interface name", w.Interface)
+	}
+	if p, err := netip.ParsePrefix(w.Address); err != nil || !p.Addr().Is4() {
+		return fmt.Errorf("wg.address: %q must be an IPv4 prefix", w.Address)
+	}
+	// The value is not echoed: a key pasted here by mistake may be private.
+	if k, err := base64.StdEncoding.Strict().DecodeString(w.PeerPublicKey); err != nil || len(k) != 32 {
+		return errors.New("wg.peer_public_key: must be 32 bytes in base64")
+	}
+	if w.PrivateKeyFile == "" || w.EndpointFile == "" {
+		return errors.New("wg.private_key_file/endpoint_file: required")
+	}
+	if w.EndpointPort < 1 || w.EndpointPort > 65535 {
+		return fmt.Errorf("wg.endpoint_port: %d out of range", w.EndpointPort)
+	}
+	if w.MTU < 1280 || w.MTU > 1420 {
+		return fmt.Errorf("wg.mtu: %d not in [1280,1420]", w.MTU)
+	}
+	if w.Table < 0 || reservedTables[w.Table] {
+		return fmt.Errorf("wg.table: %d is reserved or out of range", w.Table)
+	}
+	if w.Pref < 1 || w.Pref > 32764 {
+		return fmt.Errorf("wg.pref: %d not in [1,32764]", w.Pref)
+	}
+	return nil
+}
+
+func validIfName(s string) bool {
+	switch s {
+	case "", "wan", "lan", "tailscale0":
+		return false
+	}
+	// A leading "-" would read as an option on a command line.
+	if len(s) > 15 || s[0] == '-' {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // TCPChain returns all path tags in config order.

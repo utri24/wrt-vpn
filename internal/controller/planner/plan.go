@@ -93,6 +93,9 @@ func (v *View) nextNet(ns *NetView, now time.Time, out []Action, id *uint64) []A
 func (v *View) udpReturnTarget(ns *NetView, now time.Time) string {
 	order := v.Order(ns)
 	for _, p := range order {
+		if _, bad := v.KernelRejected[p.Tag]; bad {
+			continue
+		}
 		if ns.Round != nil {
 			if res, ok := ns.Round.Results[p.Tag]; ok && res.Class == health.ClassOK && v.fresh(res, now) {
 				return p.Tag
@@ -104,6 +107,11 @@ func (v *View) udpReturnTarget(ns *NetView, now time.Time) string {
 	}
 	for _, p := range order {
 		if !v.rejected(p) && p.Eligible(now) {
+			return p.Tag
+		}
+	}
+	for _, p := range order {
+		if _, bad := v.KernelRejected[p.Tag]; !bad {
 			return p.Tag
 		}
 	}
@@ -119,10 +127,11 @@ func (v *View) tcpHealthy() bool {
 	return p != nil && p.State != health.Failed && !p.Degraded
 }
 
-func (v *View) trigger(ns *NetView, p *health.Path) (RoundKind, bool) {
+func (v *View) trigger(ns *NetView, p *health.Path, now time.Time) (RoundKind, bool) {
 	_, failStreak := p.Ledger.Streak()
 	latest, have := p.Ledger.Latest()
 	_, kernelBad := v.KernelRejected[p.Tag]
+	kernelBad = kernelBad && !v.held(p.Tag, now)
 	// answered: the newest TCP result is neither a pass nor down (target or
 	// local): the path carried the request or the probe could not judge, so a
 	// down streak behind it is no reason to open another round.
@@ -164,7 +173,7 @@ func (v *View) nextSteady(ns *NetView, now time.Time, out []Action, id *uint64) 
 	if active == nil {
 		return out
 	}
-	if kind, ok := v.trigger(ns, active); ok {
+	if kind, ok := v.trigger(ns, active, now); ok {
 		rid := *id
 		*id++
 		tmp := *ns
@@ -174,7 +183,7 @@ func (v *View) nextSteady(ns *NetView, now time.Time, out []Action, id *uint64) 
 	}
 
 	// Active probe.
-	if !ns.busy(active.Tag) {
+	if !ns.busy(active.Tag) && !v.unprobeable(active.Tag) {
 		if !now.Before(ns.NextActive) {
 			out = append(out, v.probe(ns, active.Tag, ReasonActive, 0))
 		} else {
@@ -375,7 +384,7 @@ func (v *View) nextRound(ns *NetView, now time.Time, out []Action, id *uint64) [
 			// The selected path passed again: the demotion is over.
 			return append(out, CloseRound{ns.Net, r.ID, "recovered"})
 		}
-		if kind, ok := v.trigger(ns, active); ok && kind == RoundFailover {
+		if kind, ok := v.trigger(ns, active, now); ok && kind == RoundFailover {
 			// The streak completed: continue as a normal failover round
 			// (fail-open capable).
 			out = append(out, CloseRound{ns.Net, r.ID, "converted"})
@@ -385,7 +394,7 @@ func (v *View) nextRound(ns *NetView, now time.Time, out []Action, id *uint64) [
 		}
 		// Keep testing the selected path at the fast cadence.
 		switch {
-		case ns.busy(active.Tag):
+		case ns.busy(active.Tag), v.unprobeable(active.Tag):
 		case !now.Before(ns.NextActive):
 			out = append(out, v.probe(ns, active.Tag, ReasonActive, 0))
 		default:
@@ -401,7 +410,16 @@ func (v *View) nextRound(ns *NetView, now time.Time, out []Action, id *uint64) [
 		pending = true
 	}
 
-	if r.Kind == RoundFailover && !r.ConfirmDone {
+	if v.held(active.Tag, now) {
+		// The tunnel of the selected path is being repaired: decide nothing.
+		return append(out, ScheduleAt{ns.Net, v.Repair.Until, "repair"})
+	}
+	confirmed, confirmCls := r.ConfirmDone, r.ConfirmCls
+	if !confirmed && v.unprobeable(active.Tag) {
+		// No probe can confirm a rejected tunnel: it is down.
+		confirmed, confirmCls = true, health.ClassPath
+	}
+	if r.Kind == RoundFailover && !confirmed {
 		switch {
 		case ns.busy(active.Tag):
 		case !now.Before(r.ConfirmAt):
@@ -412,7 +430,7 @@ func (v *View) nextRound(ns *NetView, now time.Time, out []Action, id *uint64) [
 		return out
 	}
 	if r.Kind == RoundFailover {
-		cd := classVerdict(ns.Net, r.ConfirmCls)
+		cd := classVerdict(ns.Net, confirmCls)
 		if cd != VerdictUp && v.misrouted(active, now) {
 			// The control works over the leak, so the confirmation probe of a
 			// misrouted selected path alternates with target-class results.
@@ -424,10 +442,10 @@ func (v *View) nextRound(ns *NetView, now time.Time, out []Action, id *uint64) [
 		case VerdictAlive:
 			// The transport is proven: the selected path stays, the target
 			// failure alert (owner) already told the operator.
-			out = v.alertOnce(ns, r, "confirm-transport-alive", fmt.Sprintf("%s confirmation %s: transport alive, holding %s", active.Tag, r.ConfirmCls, active.Tag), out)
+			out = v.alertOnce(ns, r, "confirm-transport-alive", fmt.Sprintf("%s confirmation %s: transport alive, holding %s", active.Tag, confirmCls, active.Tag), out)
 			return v.closeRound(ns, "transport-alive", out)
 		case VerdictNoEvidence:
-			out = v.alertOnce(ns, r, "confirm-local", fmt.Sprintf("%s confirmation %s: local condition, holding %s", active.Tag, r.ConfirmCls, active.Tag), out)
+			out = v.alertOnce(ns, r, "confirm-local", fmt.Sprintf("%s confirmation %s: local condition, holding %s", active.Tag, confirmCls, active.Tag), out)
 			return v.closeRound(ns, "local", out)
 		}
 		if !v.activeDown(active, now) { // fail_streak not reached: confirm again
@@ -698,6 +716,9 @@ func (v *View) deferToHigherBurst(ns *NetView, best *Burst, now time.Time) bool 
 		return false
 	}
 	for _, b := range ns.Bursts {
+		if _, bad := v.KernelRejected[b.Path]; bad {
+			continue
+		}
 		if b != best && b.Passes > 0 && b.Passes < b.Need && v.burstLive(ns, b, now) &&
 			v.rank(ns, b.Path) < v.rank(ns, best.Path) {
 			return true

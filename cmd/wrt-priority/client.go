@@ -20,6 +20,7 @@ import (
 	"github.com/utri24/wrt-vpn/internal/egress"
 	"github.com/utri24/wrt-vpn/internal/probe"
 	"github.com/utri24/wrt-vpn/internal/state"
+	"github.com/utri24/wrt-vpn/internal/wgtun"
 )
 
 // target is where a client command looks for the daemon.
@@ -240,6 +241,11 @@ func ctlMachineText(net string, s *state.Snapshot) string {
 	return fmt.Sprintf(" machine=%s step=%d pending=%s", s.CtlMachine.State, s.CtlMachine.Step, pending)
 }
 
+// wgReader is the read-only view of the tunnel (a variable for tests).
+var wgReader = func(c config.WG) wgtun.Reader {
+	return wgtun.NewObserver(wgtun.Options{Config: c, Run: probe.ExecRunner{}})
+}
+
 // standaloneProbe runs one probe without the daemon (used by fleet-watch when
 // the daemon is down): through the configured probe-in inbound, user
 // <prefix><tag>, exactly as the daemon does.
@@ -262,6 +268,21 @@ func standaloneProbe(tag, net, cfgPath string, timeout time.Duration, out, errw 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// A marked packet without the guard would leave by the WAN.
+	for _, p := range cfg.Paths {
+		if p.Tag != tag || p.Gate != config.GateWG {
+			continue
+		}
+		st, err := wgReader(*cfg.WG).Check(ctx)
+		if st.Guard != wgtun.OK {
+			fmt.Fprintf(errw, "wrt-priority probe --standalone: %q: guard is %s, not probing", tag, st.Guard)
+			if err != nil {
+				fmt.Fprintf(errw, " (%v)", err)
+			}
+			fmt.Fprintln(errw)
+			return exitFailure
+		}
+	}
 	ad := controller.ProbeAdapter{P: probe.NewProber(), Cfg: cfg}
 	// Standalone runs have no daemon WAN cache: fetch the WAN egress IP once,
 	// synchronously (bounded by ctx), so an egress leak is caught by IP as well

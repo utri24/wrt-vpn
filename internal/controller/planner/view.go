@@ -102,6 +102,9 @@ type NetView struct {
 	// LastEarlyRecovery is when the DERP-cleared trigger last pulled this
 	// net's recovery tick forward (zero: never); see View.SetPeer.
 	LastEarlyRecovery time.Time
+	// recoverAgain: a new tunnel flow came up while recovery probes were
+	// running; the next tick follows them at once.
+	recoverAgain bool
 }
 
 // EarlyRecoveryMinGap is the rate limit of the DERP-cleared recovery tick: at
@@ -155,6 +158,8 @@ type View struct {
 	// passing probes: Xray can resolve the probe user to the path while the
 	// kernel misroutes the marked traffic, so data must not rescue it.
 	KernelRejected map[string]string
+	// Repair, when set, is the grace of the selected wg path (see wg.go).
+	Repair *Repair
 	// DERPRelay is true when the hub peer is relayed.
 	DERPRelay bool
 	Utri      UtriView
@@ -388,7 +393,7 @@ func (v *View) newRound(ns *NetView, kind RoundKind, id uint64, now time.Time) *
 		ID: id, Kind: kind, Active: ns.Selected, Gen: v.Gen, OpenedAt: now, TestAt: now,
 		Results: map[string]Result{},
 	}
-	if _, bad := v.KernelRejected[ns.Selected]; kind == RoundFailover && bad {
+	if _, bad := v.KernelRejected[ns.Selected]; kind == RoundFailover && bad && !v.held(ns.Selected, now) {
 		// A kernel-route rejection is not a transient probe result: nothing to confirm.
 		r.ConfirmDone, r.ConfirmCls = true, health.ClassPath
 	} else if kind == RoundFailover {
@@ -548,14 +553,14 @@ func (v *View) observe(o health.Observation, now time.Time, probe bool) bool {
 		if b := ns.burstFor(o.Path); b != nil && !v.burstLive(ns, b, now) {
 			ns.dropBurst(o.Path) // stale: a fresh pass starts a new burst
 		}
-		if o.Class == health.ClassOK && ns.burstFor(o.Path) == nil && o.Path != ns.Selected {
+		if o.Class == health.ClassOK && ns.burstFor(o.Path) == nil && o.Path != ns.Selected && !v.unprobeable(o.Path) {
 			ns.Bursts = append(ns.Bursts, &Burst{
 				Path: o.Path, Need: v.Cfg.FailbackBurst, Passes: 1,
 				NextAt: o.At.Add(spacing), LastPass: o.At, Epoch: ns.Epoch, DERP: v.DERPRelay,
 			})
 		}
 		if ns.RecoveryOpen == 0 {
-			ns.NextRecovery = o.At.Add(v.recoveryInterval(ns))
+			v.recoveryDone(ns, o.At)
 		}
 	case ReasonBurst:
 		if b := ns.burstFor(o.Path); b != nil {

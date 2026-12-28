@@ -177,6 +177,9 @@ func (l *Loop) recordSwitch(net, from, to, reason string) {
 
 // dispatchProbe marks the probe in flight and queues its job.
 func (l *Loop) dispatchProbe(a planner.ProbeAction, now time.Time) {
+	l.probeSeq++
+	a.Seq = l.probeSeq
+	l.wgDispatched(a)
 	l.view.Apply(a, now)
 	cls := clsTCP
 	if a.Net == planner.NetUDP {

@@ -1,0 +1,763 @@
+// Package wgfake is a test double of the router side of wgtun. A Kernel
+// executes the ip, wg and nft commands and the opener on a small model,
+// records the datagrams the model would emit and checks two contracts as it
+// goes: marked packets leave only through the tunnel once the guard exists
+// (W1), and no tunnel datagram precedes the opener for its source port and
+// endpoint (W2).
+package wgfake
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/utri24/wrt-vpn/internal/clock"
+	"github.com/utri24/wrt-vpn/internal/config"
+	"github.com/utri24/wrt-vpn/internal/wgtun"
+)
+
+// WAN is the interface of the main table's default route.
+const WAN = "wan"
+
+// PeerKey is the hub public key of Config (bytes 0..31 in base64).
+const PeerKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+
+// ErrInjected is the error of an injected failure.
+var ErrInjected = errors.New("wgfake: injected failure")
+
+// Failure says how an injected command fails.
+type Failure struct {
+	Applied bool // the command takes effect before it reports failure
+	Exit    bool // exit status 1 instead of a command that did not finish
+}
+
+// Packet is one emitted datagram.
+type Packet struct {
+	Opener bool
+	Port   int
+	Dst    netip.AddrPort
+}
+
+// Peer is a WireGuard peer of the model.
+type Peer struct {
+	Endpoint  netip.AddrPort
+	Keepalive int
+	Handshake time.Time
+}
+
+// Link is a network interface of the model.
+type Link struct {
+	Up    bool
+	MTU   int
+	Addrs []string
+	Port  int
+	Key   string // private key path
+	Peers map[string]*Peer
+}
+
+// Rule is an ip rule of the model. Table is empty for unreachable.
+type Rule struct {
+	Pref       int
+	Mark, Mask uint32
+	Table      string
+}
+
+type guard struct {
+	mark, mask uint32
+	out, in    string // interface of the output and input rules
+	text       string
+}
+
+// Kernel is the model. Its exported fields may be read and changed between
+// commands.
+type Kernel struct {
+	Links  map[string]*Link
+	Rules4 []Rule
+	Rules6 []Rule
+	Routes map[string]string // table -> device of its default route
+	// HubAnswers: a tunnel datagram completes a handshake.
+	HubAnswers bool
+	// MissingTool names a command that is not installed.
+	MissingTool string
+	// Calls logs every command and opener, Packets every datagram.
+	Calls   []string
+	Packets []Packet
+
+	mu         sync.Mutex
+	root       string
+	clk        clock.Clock
+	noIPv6     bool
+	noModule   bool
+	guard      *guard
+	guarded    bool // the guard has been installed and not removed by a test
+	failAt     int
+	failure    Failure
+	violations []string
+	busyPorts  []int
+}
+
+// Config writes an address file under dir and returns a matching wg section
+// with the defaults of package config.
+func Config(dir string) (config.WG, error) {
+	f := filepath.Join(dir, "address")
+	if err := os.WriteFile(f, []byte("192.0.2.1\n"), 0o600); err != nil {
+		return config.WG{}, err
+	}
+	return config.WG{
+		Interface: "wgvpn", Address: "198.51.100.2/32", PeerPublicKey: PeerKey,
+		PrivateKeyFile: filepath.Join(dir, "key"), EndpointFile: f, EndpointPort: 51820,
+		MTU: 1420, Table: 7870, Pref: 900,
+	}, nil
+}
+
+// New returns a kernel without a tunnel whose /proc and /sys live under root.
+func New(root string, clk clock.Clock) (*Kernel, error) {
+	k := &Kernel{
+		Links: map[string]*Link{}, Routes: map[string]string{"main": WAN},
+		HubAnswers: true, root: root, clk: clk,
+	}
+	for _, d := range []string{"proc/net", "proc/sys/net/ipv4/conf", "sys/module/wireguard"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "proc/net/if_inet6"), nil, 0o644); err != nil {
+		return nil, err
+	}
+	return k, k.writeSockets()
+}
+
+// Root is the directory to pass as wgtun.Options.Root.
+func (k *Kernel) Root() string { return k.root }
+
+// DisableIPv6 makes the kernel one without IPv6.
+func (k *Kernel) DisableIPv6() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.noIPv6 = true
+	return os.Remove(filepath.Join(k.root, "proc/net/if_inet6"))
+}
+
+// RemoveModule makes the kernel one without the WireGuard module.
+func (k *Kernel) RemoveModule() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.noModule = true
+	return os.Remove(filepath.Join(k.root, "sys/module/wireguard"))
+}
+
+// FailAt makes the n-th command or opener from now (1 is the next) fail once.
+func (k *Kernel) FailAt(n int, f Failure) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.failAt, k.failure = n, f
+}
+
+// HoldPorts makes other sockets hold UDP ports.
+func (k *Kernel) HoldPorts(ports ...int) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.busyPorts = ports
+	return k.writeSockets()
+}
+
+// RemoveGuard deletes the nft table, as only a test or an operator would.
+func (k *Kernel) RemoveGuard() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.guard, k.guarded = nil, false
+}
+
+// EditGuardListing changes what `nft list table` prints for the guard.
+func (k *Kernel) EditGuardListing(edit func(string) string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.guard.text = edit(k.guard.text)
+}
+
+// Guarded reports whether the guard table exists.
+func (k *Kernel) Guarded() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.guard != nil
+}
+
+// FlushRules drops all added ip rules.
+func (k *Kernel) FlushRules() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.Rules4, k.Rules6 = nil, nil
+}
+
+// Violations returns the broken contracts seen so far.
+func (k *Kernel) Violations() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.violations)
+}
+
+// Egress reports the interface a locally sent packet with mark leaves by;
+// ok is false when it does not leave at all. IPv6 has its own rules and, in
+// this model, a default route only in the main table.
+func (k *Kernel) Egress(v6 bool, mark uint32) (dev string, ok bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.egress(v6, mark, false)
+}
+
+func (k *Kernel) egress(v6 bool, mark uint32, flushed bool) (string, bool) {
+	rules := k.Rules4
+	if v6 {
+		rules = k.Rules6
+	}
+	rules = slices.Clone(rules)
+	slices.SortStableFunc(rules, func(a, b Rule) int { return a.Pref - b.Pref })
+	if flushed {
+		rules = nil
+	}
+	dev := ""
+	for _, r := range rules {
+		if mark&r.Mask != r.Mark&r.Mask {
+			continue
+		}
+		if r.Table == "" {
+			return "", false
+		}
+		if d := k.Routes[r.Table]; d != "" && (!v6 || r.Table == "main") {
+			dev = d
+			break
+		}
+	}
+	if dev == "" {
+		dev = k.Routes["main"]
+	}
+	if g := k.guard; g != nil && mark&g.mask == g.mark && dev != g.out {
+		return "", false
+	}
+	return dev, dev != ""
+}
+
+func (k *Kernel) checkW1(after string) {
+	if !k.guarded {
+		return
+	}
+	if k.guard == nil {
+		k.violations = append(k.violations, "W1: guard gone after "+after)
+		k.guarded = false
+		return
+	}
+	for _, v6 := range []bool{false, true} {
+		for _, flushed := range []bool{false, true} {
+			if dev, ok := k.egress(v6, wgtun.Mark, flushed); ok && dev != k.guard.out {
+				k.violations = append(k.violations, fmt.Sprintf("W1: marked packet (v6=%v, flushed=%v) leaves by %s after %s", v6, flushed, dev, after))
+			}
+		}
+	}
+}
+
+// emit sends what an up link with peers sends on its own.
+func (k *Kernel) emit(l *Link) {
+	if !l.Up {
+		return
+	}
+	if l.Port == 0 {
+		l.Port = 41000
+	}
+	for _, p := range l.Peers {
+		if !p.Endpoint.IsValid() {
+			continue
+		}
+		if !slices.Contains(k.Packets, Packet{Opener: true, Port: l.Port, Dst: p.Endpoint}) {
+			k.violations = append(k.violations, fmt.Sprintf("W2: tunnel packet from port %d before its opener", l.Port))
+		}
+		k.Packets = append(k.Packets, Packet{Port: l.Port, Dst: p.Endpoint})
+		if k.HubAnswers {
+			p.Handshake = k.clk.Now()
+		}
+	}
+}
+
+func (k *Kernel) bound(port int) bool {
+	if slices.Contains(k.busyPorts, port) {
+		return true
+	}
+	for _, l := range k.Links {
+		if l.Up && l.Port == port {
+			return true
+		}
+	}
+	return false
+}
+
+// writeSockets renders /proc/net/udp and udp6.
+func (k *Kernel) writeSockets() error {
+	ports := slices.Clone(k.busyPorts)
+	for _, l := range k.Links {
+		if l.Up {
+			ports = append(ports, l.Port)
+		}
+	}
+	var b strings.Builder
+	b.WriteString("  sl  local_address rem_address   st\n")
+	for i, p := range ports {
+		fmt.Fprintf(&b, "%4d: 00000000:%04X 00000000:0000 07\n", i, p)
+	}
+	for _, f := range []string{"udp", "udp6"} {
+		if err := os.WriteFile(filepath.Join(k.root, "proc/net", f), []byte(b.String()), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// step accounts for one command and applies the injected failure.
+func (k *Kernel) step(line string, apply func() (string, error)) (out, errOut string, code int, err error) {
+	k.Calls = append(k.Calls, line)
+	fail := false
+	if k.failAt > 0 {
+		k.failAt--
+		fail = k.failAt == 0
+	}
+	var aerr error
+	if !fail || k.failure.Applied {
+		out, aerr = apply()
+		if werr := k.writeSockets(); werr != nil {
+			return "", "", -1, werr
+		}
+	}
+	k.checkW1(line)
+	switch {
+	case fail && k.failure.Exit:
+		return "", "injected", 1, nil
+	case fail:
+		return "", "", -1, ErrInjected
+	case aerr != nil:
+		return "", aerr.Error(), 1, nil
+	}
+	return out, "", 0, nil
+}
+
+// Exec implements probe.Runner.
+func (k *Kernel) Exec(ctx context.Context, name string, args ...string) ([]byte, int, error) {
+	out, _, code, err := k.ExecStderr(ctx, name, args...)
+	return out, code, err
+}
+
+// ExecStderr implements probe.StderrRunner.
+func (k *Kernel) ExecStderr(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, -1, err
+	}
+	if name == k.MissingTool {
+		return nil, nil, -1, &exec.Error{Name: name, Err: exec.ErrNotFound}
+	}
+	out, errOut, code, err := k.step(name+" "+strings.Join(args, " "), func() (string, error) {
+		switch name {
+		case "ip":
+			return k.ip(args)
+		case "wg":
+			return k.wg(args)
+		case "nft":
+			return k.nft(args)
+		}
+		return "", errUnknown
+	})
+	return []byte(out), []byte(errOut), code, err
+}
+
+// Send implements wgtun.Opener.
+func (k *Kernel) Send(ctx context.Context, port int, dst netip.AddrPort) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, errOut, code, err := k.step(fmt.Sprintf("opener %d", port), func() (string, error) {
+		if k.bound(port) {
+			return "", errors.New("address already in use")
+		}
+		k.Packets = append(k.Packets, Packet{Opener: true, Port: port, Dst: dst})
+		return "", nil
+	})
+	if err == nil && code != 0 {
+		err = errors.New(errOut)
+	}
+	return err
+}
+
+var errUnknown = errors.New("wgfake: command not modelled")
+
+// match compares args with a pattern in which "*" stands for one value, and
+// returns those values.
+func match(args []string, pattern string) ([]string, bool) {
+	p := strings.Fields(pattern)
+	if len(p) != len(args) {
+		return nil, false
+	}
+	var v []string
+	for i := range p {
+		switch p[i] {
+		case "*":
+			v = append(v, args[i])
+		case args[i]:
+		default:
+			return nil, false
+		}
+	}
+	return v, true
+}
+
+func (k *Kernel) link(name string) (*Link, error) {
+	if l := k.Links[name]; l != nil {
+		return l, nil
+	}
+	return nil, fmt.Errorf("Device %q does not exist.", name)
+}
+
+func (k *Kernel) ip(args []string) (string, error) {
+	v6 := len(args) > 0 && args[0] == "-6"
+	if v6 {
+		args = args[1:]
+	}
+	rules := &k.Rules4
+	if v6 {
+		rules = &k.Rules6
+	}
+	is := func(pattern string) ([]string, bool) { return match(args, pattern) }
+
+	if _, ok := is("link show"); ok {
+		out := "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536\n    link/loopback\n"
+		for name, l := range k.Links {
+			flags := "POINTOPOINT,NOARP"
+			if l.Up {
+				flags += ",UP,LOWER_UP"
+			}
+			out += fmt.Sprintf("5: %s: <%s> mtu %d\n    link/none\n", name, flags, l.MTU)
+		}
+		return out, nil
+	}
+	if v, ok := is("link add dev * type wireguard"); ok {
+		if k.noModule {
+			return "", errors.New("RTNETLINK answers: Not supported")
+		}
+		if k.Links[v[0]] != nil {
+			return "", errors.New("RTNETLINK answers: File exists")
+		}
+		k.Links[v[0]] = &Link{MTU: 1420, Peers: map[string]*Peer{}}
+		return "", os.MkdirAll(filepath.Join(k.root, "proc/sys/net/ipv4/conf", v[0]), 0o755)
+	}
+	if v, ok := is("link set dev * mtu *"); ok {
+		l, err := k.link(v[0])
+		if err != nil {
+			return "", err
+		}
+		l.MTU, err = strconv.Atoi(v[1])
+		return "", err
+	}
+	if v, ok := is("link set dev * up"); ok {
+		l, err := k.link(v[0])
+		if err != nil || l.Up {
+			return "", err
+		}
+		l.Up = true
+		k.emit(l)
+		return "", nil
+	}
+	if v, ok := is("link set dev * down"); ok {
+		l, err := k.link(v[0])
+		if err != nil {
+			return "", err
+		}
+		l.Up = false
+		for t, dev := range k.Routes {
+			if dev == v[0] {
+				delete(k.Routes, t) // the kernel flushes device routes
+			}
+		}
+		return "", nil
+	}
+	if v, ok := is("address show dev *"); ok {
+		l, err := k.link(v[0])
+		if err != nil {
+			return "", err
+		}
+		out := "5: " + v[0] + ": <POINTOPOINT,NOARP>\n"
+		for _, a := range l.Addrs {
+			out += "    inet " + a + " scope global " + v[0] + "\n"
+		}
+		return out, nil
+	}
+	if v, ok := is("-4 address flush dev *"); ok {
+		l, err := k.link(v[0])
+		if err != nil {
+			return "", err
+		}
+		l.Addrs = nil
+		return "", nil
+	}
+	if v, ok := is("address add * dev *"); ok {
+		l, err := k.link(v[1])
+		if err != nil {
+			return "", err
+		}
+		if slices.Contains(l.Addrs, v[0]) {
+			return "", errors.New("RTNETLINK answers: File exists")
+		}
+		l.Addrs = append(l.Addrs, v[0])
+		return "", nil
+	}
+	if _, ok := is("rule show"); ok {
+		sorted := slices.Clone(*rules)
+		slices.SortStableFunc(sorted, func(a, b Rule) int { return a.Pref - b.Pref })
+		out := "0:\tfrom all lookup local\n"
+		for _, r := range sorted {
+			action := "unreachable"
+			if r.Table != "" {
+				action = "lookup " + r.Table
+			}
+			out += fmt.Sprintf("%d:\tfrom all fwmark 0x%x/0x%x %s\n", r.Pref, r.Mark, r.Mask, action)
+		}
+		return out + "32766:\tfrom all lookup main\n", nil
+	}
+	add := func(pref, mark, table string) (string, error) {
+		if v6 && k.noIPv6 {
+			return "", errors.New("RTNETLINK answers: Address family not supported by protocol")
+		}
+		p, err1 := strconv.Atoi(pref)
+		ms, ks, _ := strings.Cut(mark, "/")
+		m, err2 := strconv.ParseUint(ms, 0, 32)
+		mask, err3 := strconv.ParseUint(ks, 0, 32)
+		if err := errors.Join(err1, err2, err3); err != nil {
+			return "", err
+		}
+		r := Rule{Pref: p, Mark: uint32(m), Mask: uint32(mask), Table: table}
+		if slices.Contains(*rules, r) {
+			return "", errors.New("RTNETLINK answers: File exists")
+		}
+		*rules = append(*rules, r)
+		return "", nil
+	}
+	if v, ok := is("rule add pref * fwmark * unreachable"); ok {
+		return add(v[0], v[1], "")
+	}
+	if v, ok := is("rule add pref * fwmark * lookup *"); ok {
+		return add(v[0], v[1], v[2])
+	}
+	if v, ok := is("rule del pref *"); ok {
+		i := slices.IndexFunc(*rules, func(r Rule) bool { return strconv.Itoa(r.Pref) == v[0] })
+		if i < 0 {
+			return "", errors.New("RTNETLINK answers: No such file or directory")
+		}
+		*rules = slices.Delete(*rules, i, i+1)
+		return "", nil
+	}
+	if v, ok := is("route show table *"); ok {
+		if dev := k.Routes[v[0]]; dev != "" {
+			return "default dev " + dev + " scope link\n", nil
+		}
+		return "", errors.New("Error: ipv4: FIB table does not exist.")
+	}
+	if v, ok := is("route replace default dev * table *"); ok {
+		l, err := k.link(v[0])
+		if err != nil {
+			return "", err
+		}
+		if !l.Up {
+			return "", errors.New("Error: Device for nexthop is not up.")
+		}
+		k.Routes[v[1]] = v[0]
+		return "", nil
+	}
+	return "", errUnknown
+}
+
+func (k *Kernel) wg(args []string) (string, error) {
+	if _, ok := match(args, "show interfaces"); ok {
+		var names []string
+		for n := range k.Links {
+			names = append(names, n)
+		}
+		return strings.Join(names, " ") + "\n", nil
+	}
+	if v, ok := match(args, "show * *"); ok {
+		l, err := k.link(v[0])
+		if err != nil {
+			return "", err
+		}
+		switch v[1] {
+		case "listen-port":
+			return fmt.Sprintf("%d\n", l.Port), nil
+		case "peers", "endpoints", "latest-handshakes":
+		default:
+			return "", errUnknown // dump, private-key: never used
+		}
+		var out strings.Builder
+		for key, p := range l.Peers {
+			switch v[1] {
+			case "peers":
+				fmt.Fprintf(&out, "%s\n", key)
+			case "endpoints":
+				ep := "(none)"
+				if p.Endpoint.IsValid() {
+					ep = p.Endpoint.String()
+				}
+				fmt.Fprintf(&out, "%s\t%s\n", key, ep)
+			default:
+				var at int64
+				if !p.Handshake.IsZero() {
+					at = p.Handshake.Unix()
+				}
+				fmt.Fprintf(&out, "%s\t%d\n", key, at)
+			}
+		}
+		return out.String(), nil
+	}
+	if v, ok := match(args, "set * listen-port * private-key *"); ok {
+		l, err := k.link(v[0])
+		if err != nil {
+			return "", err
+		}
+		port, err := strconv.Atoi(v[1])
+		if err != nil {
+			return "", err
+		}
+		l.Port, l.Key = port, v[2]
+		k.emit(l)
+		return "", nil
+	}
+	if v, ok := match(args, "set * peer * remove"); ok {
+		l, err := k.link(v[0])
+		if err != nil {
+			return "", err
+		}
+		delete(l.Peers, v[1])
+		return "", nil
+	}
+	if v, ok := match(args, "set * peer * endpoint * allowed-ips 0.0.0.0/0 persistent-keepalive *"); ok {
+		l, err := k.link(v[0])
+		if err != nil {
+			return "", err
+		}
+		ep, err1 := netip.ParseAddrPort(v[2])
+		every, err2 := strconv.Atoi(v[3])
+		if err := errors.Join(err1, err2); err != nil {
+			return "", err
+		}
+		l.Peers[v[1]] = &Peer{Endpoint: ep, Keepalive: every}
+		k.emit(l)
+		return "", nil
+	}
+	return "", errUnknown
+}
+
+// nft models one table. An installing script is one transaction: it is
+// applied as a whole or not at all.
+func (k *Kernel) nft(args []string) (string, error) {
+	if _, ok := match(args, "list tables"); ok {
+		out := "table inet fw4\n"
+		if k.guard != nil {
+			out += "table inet wrt_wg\n"
+		}
+		return out, nil
+	}
+	if _, ok := match(args, "list table inet wrt_wg"); ok {
+		if k.guard == nil {
+			return "", errors.New("Error: No such file or directory")
+		}
+		return k.guard.text, nil
+	}
+	if len(args) != 1 {
+		return "", errUnknown
+	}
+	body, ok := strings.CutPrefix(args[0], "table inet wrt_wg\ndelete table inet wrt_wg\n")
+	if !ok {
+		return "", errors.New("wgfake: not an atomic replacement of the table")
+	}
+	g := &guard{text: body}
+	for _, line := range strings.Split(body, "\n") {
+		f := strings.Fields(line)
+		switch {
+		case len(f) == 10 && f[0] == "meta" && f[9] == "drop":
+			// meta mark & M == V oifname != "if" drop
+			m, err1 := strconv.ParseUint(f[3], 0, 32)
+			v, err2 := strconv.ParseUint(f[5], 0, 32)
+			if err := errors.Join(err1, err2); err != nil {
+				return "", err
+			}
+			g.mask, g.mark, g.out = uint32(m), uint32(v), strings.Trim(f[8], `"`)
+		case len(f) == 6 && f[0] == "iifname" && f[5] == "drop":
+			g.in = strings.Trim(f[1], `"`)
+		}
+	}
+	if g.out == "" || g.in == "" {
+		return "", errors.New("wgfake: guard rules not understood")
+	}
+	k.guard, k.guarded = g, true
+	return "", nil
+}
+
+// Flow reports the flow marked IPv4 traffic uses: ok when it leaves by an up
+// interface that has one peer.
+func (k *Kernel) Flow() (port int, endpoint netip.AddrPort, ok bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	dev, leaves := k.egress(false, wgtun.Mark, false)
+	l := k.Links[dev]
+	if !leaves || l == nil || !l.Up || len(l.Peers) != 1 {
+		return 0, netip.AddrPort{}, false
+	}
+	for _, p := range l.Peers {
+		endpoint = p.Endpoint
+	}
+	return l.Port, endpoint, true
+}
+
+// Touch is a keepalive answered now on every up interface.
+func (k *Kernel) Touch() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, l := range k.Links {
+		if l.Up {
+			for _, p := range l.Peers {
+				p.Handshake = k.clk.Now()
+			}
+		}
+	}
+}
+
+// DeleteLinks removes every tunnel interface and the routes through them.
+func (k *Kernel) DeleteLinks() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for name := range k.Links {
+		delete(k.Links, name)
+		for t, dev := range k.Routes {
+			if dev == name {
+				delete(k.Routes, t)
+			}
+		}
+	}
+	_ = k.writeSockets()
+}
+
+// DropRoutes removes every route but the main table's.
+func (k *Kernel) DropRoutes() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for t := range k.Routes {
+		if t != "main" {
+			delete(k.Routes, t)
+		}
+	}
+}

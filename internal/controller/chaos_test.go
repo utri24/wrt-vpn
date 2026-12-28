@@ -42,6 +42,10 @@ import (
 //	WRT_CHAOS_SEEDS=N  seeds 1..N (default 40)
 //	WRT_CHAOS_STEPS=N  steps per seed (default 150)
 //	WRT_CHAOS_SEED=n   exactly seed n, verbosely (action log printed)
+//	WRT_CHAOS_WG=1     with WRT_CHAOS_SEED or WRT_CHAOS_MIN: the config with a wg path
+//
+// TestChaosWG runs the same seeds on the config with a wg path, with the
+// tunnel faults F12 to F15 and the checks W1 to W6 (chaos_wg_test.go).
 
 // chaosIDs is every check the harness implements, in report order.
 // I2p is the published half of I2 (no confirmed TCP override must not read
@@ -52,7 +56,8 @@ import (
 // steps in which a balancer read failed for that net or the generation was unreadable, and 2 (the boot and the
 // slack of a fault that straddles a step). A repeating event (one per
 // reconcile while a write keeps failing) breaks it.
-var chaosIDs = []string{"I1", "I2", "I2p", "I3", "I4", "I5", "I6", "I7", "I8", "E1", "L1", "L2", "L3"}
+var chaosIDs = []string{"I1", "I2", "I2p", "I3", "I4", "I5", "I6", "I7", "I8", "E1", "L1", "L2", "L3",
+	"W1", "W2", "W3", "W4", "W5", "W6"}
 
 // chaosEnabled is the set of invariants TestChaos enforces. An id left out is
 // known red and runs in TestChaosKnownRed (with its seeds in chaosKnownRedSeeds);
@@ -62,6 +67,7 @@ var chaosIDs = []string{"I1", "I2", "I2p", "I3", "I4", "I5", "I6", "I7", "I8", "
 var chaosEnabled = map[string]bool{
 	"I1": true, "I2": true, "I2p": true, "I3": true, "I4": true, "I5": true,
 	"I6": true, "I7": true, "I8": true, "E1": true, "L1": true, "L2": true, "L3": true,
+	"W1": true, "W2": true, "W3": true, "W4": true, "W5": true, "W6": true,
 }
 
 // chaosKnownRedSeeds are seeds (at the default 150 steps) that reproduce an
@@ -126,6 +132,11 @@ type chaos struct {
 	seed int64
 	step int
 
+	// paths and tags are what the faults pick from; wg is set for the config
+	// with a wg path.
+	paths, tags []string
+	wg          *chaosWG
+
 	res      *chaosResult
 	faults   []*fault
 	dialDown atomic.Bool
@@ -163,6 +174,7 @@ type chaos struct {
 // WRT_CHAOS_PROCS=0 to keep the parallel scheduler and explore more
 // interleavings (verdicts then vary from run to run).
 func chaosEnv(t *testing.T) (seeds, steps int, one int64) {
+	chaosWithWG = os.Getenv("WRT_CHAOS_WG") == "1"
 	if os.Getenv("WRT_CHAOS_PROCS") != "0" {
 		prev := runtime.GOMAXPROCS(1)
 		t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
@@ -221,7 +233,7 @@ func (c *chaos) healFault(i int) {
 // applyPaths derives each path's class per net from the active path faults, so
 // overlapping faults heal independently.
 func (c *chaos) applyPaths() {
-	for _, p := range chaosPaths {
+	for _, p := range c.paths {
 		tcp, udp := health.ClassOK, health.ClassOK
 		for _, f := range c.faults {
 			if f.path == p {
@@ -269,7 +281,7 @@ func chaosActions() []chaosAction {
 			c.logf("F1 next %d override RPCs fail", n)
 		}},
 		{4, "F1 refuse tag", func(c *chaos) {
-			k := chaosBals[c.pick(3)] + ":" + chaosTags[c.pick(4)]
+			k := chaosBals[c.pick(3)] + ":" + c.tags[c.pick(len(c.tags))]
 			x := c.e.xr
 			x.mu.Lock()
 			if x.failTags == nil {
@@ -281,7 +293,7 @@ func chaosActions() []chaosAction {
 			c.logf("F1 writes of %s are refused", k)
 		}},
 		{4, "F2 applyErr", func(c *chaos) {
-			k := chaosBals[c.pick(3)] + ":" + chaosTags[c.pick(4)]
+			k := chaosBals[c.pick(3)] + ":" + c.tags[c.pick(len(c.tags))]
 			x := c.e.xr
 			x.mu.Lock()
 			if x.applyErr == nil {
@@ -331,7 +343,7 @@ func chaosActions() []chaosAction {
 			c.logf("F5 generation unreadable")
 		}},
 		{14, "F6 path down", func(c *chaos) {
-			p := chaosPaths[c.pick(3)]
+			p := c.paths[c.pick(len(c.paths))]
 			f := &fault{path: p, tcp: true, udp: true}
 			switch c.pick(4) {
 			case 0:
@@ -347,7 +359,7 @@ func chaosActions() []chaosAction {
 			c.logf("%s", f.name)
 		}},
 		{4, "F6 all VPN down", func(c *chaos) {
-			for _, p := range chaosPaths {
+			for _, p := range c.paths {
 				c.addFault(&fault{name: "F6 " + p + " down (all)", ttl: 3 + c.pick(6), path: p, tcp: true, udp: p != "utri-ssh"})
 			}
 			c.logf("F6 all VPN paths down")
@@ -395,7 +407,7 @@ func chaosActions() []chaosAction {
 			c.logf("F10 next %d ListOutbounds fail", n)
 		}},
 		{3, "F10 route", func(c *chaos) {
-			tag := chaosPaths[c.pick(3)]
+			tag := c.paths[c.pick(len(c.paths))]
 			x := c.e.xr
 			x.mu.Lock()
 			x.routes[tag] = "direct"
@@ -517,6 +529,7 @@ func (c *chaos) checkAll(snap *state.Snapshot) {
 	c.checkI6()
 	c.checkI7(snap)
 	c.checkI8()
+	c.checkWG(snap)
 }
 
 func (c *chaos) checkI1() {
@@ -772,7 +785,7 @@ var (
 // chaosRunSeed runs one seed (cached per seed and step count) and returns the
 // first failure of every invariant.
 func chaosRunSeed(t *testing.T, seed int64, steps int) *chaosResult {
-	key := fmt.Sprintf("%d/%d", seed, steps)
+	key := fmt.Sprintf("%d/%d/%v", seed, steps, chaosWithWG)
 	chaosCacheMu.Lock()
 	r := chaosCache[key]
 	chaosCacheMu.Unlock()
@@ -793,12 +806,13 @@ func chaosRunSeed(t *testing.T, seed int64, steps int) *chaosResult {
 func chaosExecute(t *testing.T, seed int64, steps int, skip map[int]bool, stopOn string) *chaosResult {
 	t.Helper()
 	c := &chaos{
+		paths: chaosPaths, tags: chaosTags,
 		t: t, rng: rand.New(rand.NewSource(seed)), seed: seed,
 		res:     &chaosResult{seed: seed, fails: map[string]*chaosFail{}},
 		hostGen: 1, evTo: map[string]string{}, evAt: map[string]time.Time{}, lineTo: map[string]string{}, readFailSteps: map[string]int{},
 	}
 	startFaulty := c.rng.Intn(4) == 0 // some seeds boot with the tailscaled LocalAPI down
-	c.e = startEnv(t, opts{
+	o := opts{
 		dial: func(context.Context, string) error {
 			if c.dialDown.Load() {
 				return errors.New("probe inbound refused")
@@ -810,13 +824,19 @@ func chaosExecute(t *testing.T, seed int64, steps int, skip map[int]bool, stopOn
 				e.ts.setErr(errors.New("localapi down"))
 			}
 		},
-	})
+	}
+	actions := chaosActions()
+	if chaosWithWG {
+		c.startWG(o)
+		actions = append(actions, chaosWGActions()...)
+	} else {
+		c.e = startEnv(t, o)
+	}
 	e := c.e
 	if startFaulty {
 		c.addFault(&fault{name: "F7 LocalAPI error (boot)", ttl: 1 + c.pick(5), heal: func() { e.ts.setErr(nil) }})
 		c.logf("boot with the tailscaled LocalAPI down")
 	}
-	actions := chaosActions()
 	total := 0
 	for _, a := range actions {
 		total += a.w
@@ -850,14 +870,14 @@ func chaosExecute(t *testing.T, seed int64, steps int, skip map[int]bool, stopOn
 		c.noteReadFail(failing)
 		d := c.chooseAdvance()
 		c.logf("advance %v (active: %s)", d, c.enabledFaultNames())
-		e.advance(d)
+		c.advance(d)
 		c.noteReadFail(failing)
 		for n := range failing {
 			c.readFailSteps[n]++
 		}
 		c.checkAll(e.status())
 	}
-	if stopOn != "" && stopOn != "L1" {
+	if stopOn != "" && stopOn != "L1" && stopOn != "W6" {
 		e.cancel()
 		<-e.done
 		e.xr.mu.Lock()
@@ -886,6 +906,8 @@ func chaosExecute(t *testing.T, seed int64, steps int, skip map[int]bool, stopOn
 	e.utri.setFailAcq(nil)
 	e.utri.setState("")
 	c.applyPaths()
+	c.healWG()
+	healed := e.clk.Now()
 	c.logf("final heal; 120 s of recovery")
 	// L1 (exact): from three reconcile periods (15 s) after the heal and at EVERY
 	// later reconcile boundary up to 60 s, the real override of each net equals the
@@ -898,7 +920,7 @@ func chaosExecute(t *testing.T, seed int64, steps int, skip map[int]bool, stopOn
 	probeCursor := c.evSeq
 	firstPass := time.Time{}
 	for i := 1; i <= 24; i++ {
-		e.advance(chaosReconcile)
+		c.advance(chaosReconcile)
 		snap := e.status()
 		evs, _, _ := e.ring.Since("inst", probeCursor)
 		for _, ev := range evs {
@@ -921,6 +943,7 @@ func chaosExecute(t *testing.T, seed int64, steps int, skip map[int]bool, stopOn
 		}
 	}
 	c.checkL1(e.status())
+	c.checkW6(healed)
 	c.checkE1()
 	// Exercise one sustained refusal episode and its rearming in the fault run.
 	cursor := c.evSeq

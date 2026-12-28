@@ -284,3 +284,85 @@ func TestBundleGoldenLoads(t *testing.T) {
 		t.Fatalf("unexpected paths: %+v", c.Paths)
 	}
 }
+
+const wgKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+
+func wgConfig(path, section string) string {
+	s := base
+	if path != "" {
+		s = strings.Replace(s, `"paths": [`, `"paths": [`+path+`,`, 1)
+	}
+	if section != "" {
+		s = strings.Replace(s, `"targets"`, `"wg": `+section+`, "targets"`, 1)
+	}
+	return s
+}
+
+const (
+	wgPath    = `{"tag": "wg", "gate": "wg", "local_dns": true, "udp_probe_port": 19254}`
+	wgSection = `{"address": "198.51.100.2/32", "peer_public_key": "` + wgKey + `", "endpoint_port": 51820}`
+)
+
+func TestWGDefaults(t *testing.T) {
+	c := mustParse(t, wgConfig(wgPath, wgSection))
+	want := WG{Interface: "wgvpn", Address: "198.51.100.2/32", PeerPublicKey: wgKey,
+		PrivateKeyFile: "/etc/wrt-wg/key", EndpointFile: "/etc/wrt-endpoint/address",
+		EndpointPort: 51820, MTU: 1420, Table: 7870, Pref: 900}
+	if c.WG == nil || *c.WG != want {
+		t.Fatalf("wg %+v", c.WG)
+	}
+	if got := c.TCPChain()[0]; got != "wg" {
+		t.Fatalf("first path %q", got)
+	}
+	if mustParse(t, base).WG != nil {
+		t.Fatal("wg section appeared in a config without one")
+	}
+}
+
+func TestWGValidation(t *testing.T) {
+	with := func(old, new string) string {
+		if !strings.Contains(wgSection, old) {
+			t.Fatalf("bad case %q", old)
+		}
+		return wgConfig(wgPath, strings.Replace(wgSection, old, new, 1))
+	}
+	add := func(kv string) string { return with(`{`, `{`+kv+`, `) }
+	for _, ok := range []string{
+		add(`"mtu": 1280`), add(`"pref": 32764`), add(`"pref": 1`), add(`"table": 1000`),
+		add(`"interface": "wg_hub-0"`), add(`"interface": "abcdefghij12345"`),
+	} {
+		mustParse(t, ok)
+	}
+	type bad struct{ name, cfg, field string }
+	cases := []bad{
+		{"gate without section", wgConfig(wgPath, ""), "wg:"},
+		{"section without gate", wgConfig("", wgSection), "wg:"},
+		{"two wg paths", wgConfig(wgPath+`,{"tag":"wg2","gate":"wg","udp_probe_port":19255}`, wgSection), ".gate"},
+		{"no udp port", wgConfig(`{"tag": "wg", "gate": "wg"}`, wgSection), "udp_probe_port"},
+		{"in ctl_rotation", strings.Replace(wgConfig(wgPath, wgSection), `"ctl_rotation": [`, `"ctl_rotation": ["wg",`, 1), "ctl_rotation[0]"},
+		{"no address", with(`"address": "198.51.100.2/32", `, ""), "wg.address"},
+		{"address without prefix", with("/32", ""), "wg.address"},
+		{"ipv6 address", with("198.51.100.2/32", "2001:db8::2/128"), "wg.address"},
+		{"no key", with(wgKey, ""), "peer_public_key"},
+		{"short key", with(wgKey, "AAECAwQF"), "peer_public_key"},
+		{"not base64", with(wgKey, "!!!"), "peer_public_key"},
+		{"no port", with(`, "endpoint_port": 51820`, ""), "endpoint_port"},
+		{"port range", with("51820", "65536"), "endpoint_port"},
+		{"mtu low", add(`"mtu": 1279`), "wg.mtu"},
+		{"mtu high", add(`"mtu": 1421`), "wg.mtu"},
+		{"pref high", add(`"pref": 32765`), "wg.pref"},
+		{"pref negative", add(`"pref": -1`), "wg.pref"},
+		{"unknown key", add(`"bogus": 1`), "bogus"},
+	}
+	for _, v := range []string{"-1", "52", "100", "253", "254", "255"} {
+		cases = append(cases, bad{"table " + v, add(`"table": ` + v), "wg.table"})
+	}
+	for _, v := range []string{"wan", "lan", "tailscale0", "a b", "a/b", "-x", "..", "abcdefghij123456"} {
+		cases = append(cases, bad{"interface " + v, add(`"interface": "` + v + `"`), "wg.interface"})
+	}
+	for _, c := range cases {
+		if _, err := Parse([]byte(c.cfg)); err == nil || !strings.Contains(err.Error(), c.field) {
+			t.Errorf("%s: err %v, want %q", c.name, err, c.field)
+		}
+	}
+}
