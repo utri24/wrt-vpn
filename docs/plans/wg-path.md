@@ -74,7 +74,7 @@ self-checks, probes or syncs. At most one job runs. The kinds are:
 
 | Job | Does | Deadline |
 | --- | --- | --- |
-| check | `Check`; if guard, rules or route are missing, `Ensure` and `Check` again | 20 s |
+| check | `Check`; if guard, rules or route are missing, `Ensure` and `Check` again | 30 s |
 | verify | in parallel: the WAN check, and for a probe or handshake reason one data probe of `wg` | 8 s |
 | open | `Open`, then `Check` | 25 s |
 

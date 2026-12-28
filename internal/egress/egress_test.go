@@ -49,7 +49,7 @@ const trace = "fl=1\nip=203.0.113.9\nts=1\nloc=NL\nwarp=off\n"
 
 func newWAN(r *fakeRun) (*WAN, *clock.Fake) {
 	clk := clock.NewFake(time.Unix(1_800_000_000, 0))
-	return NewWAN(r, clk, ""), clk
+	return NewWAN(r, clk, DefaultWANDev), clk
 }
 
 func TestParseTraceIP(t *testing.T) {
@@ -516,5 +516,25 @@ func TestAliveFirstSuccessStopsAndBothFailIsDown(t *testing.T) {
 func TestAliveBudget(t *testing.T) {
 	if AliveBudget > 7*time.Second {
 		t.Fatalf("worst case %v exceeds 7 s", AliveBudget)
+	}
+}
+
+func TestWANUnboundDevice(t *testing.T) {
+	r := &fakeRun{resp: map[string]resp{"curl": {out: trace}}}
+	clk := clock.NewFake(time.Unix(1_800_000_000, 0))
+	w := NewWAN(r, clk, "")
+	if err := w.Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Alive(context.Background(), "https://example.com/"); err != nil {
+		t.Fatal(err)
+	}
+	if r.n() != 2 {
+		t.Fatalf("calls %d", r.n())
+	}
+	for _, c := range r.calls {
+		if args := strings.Join(c.args, " "); strings.Contains(args, "--interface") || !strings.Contains(args, "--ipv4") {
+			t.Fatalf("args %q", args)
+		}
 	}
 }

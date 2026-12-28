@@ -32,8 +32,9 @@ const (
 )
 
 // WAN caches the router's direct-WAN egress IP. The fetch goes straight out
-// of the WAN device (curl --interface), never through Xray. Safe for
-// concurrent use.
+// of the WAN device (curl --interface), never through Xray. With an empty
+// device it is not bound and follows the router's own IPv4 routing (mwan3
+// included). Safe for concurrent use.
 type WAN struct {
 	run     probe.Runner
 	clk     clock.Clock
@@ -51,11 +52,9 @@ type WAN struct {
 	busy    bool
 }
 
-// NewWAN builds a cache. dev defaults to "wan".
+// NewWAN builds a cache. An empty dev means do not bind to a device (and use
+// IPv4); the usual device is DefaultWANDev.
 func NewWAN(run probe.Runner, clk clock.Clock, dev string) *WAN {
-	if dev == "" {
-		dev = DefaultWANDev
-	}
 	return &WAN{run: run, clk: clk, dev: dev, curl: "curl"}
 }
 
@@ -156,6 +155,17 @@ const (
 	AliveBudget = 2*aliveMaxTime + aliveAttemptSlack
 )
 
+// curlArgs prefixes args with the device binding, if there is a device.
+func (w *WAN) curlArgs(args ...string) []string {
+	out := []string{"-sS"}
+	if w.dev != "" {
+		out = append(out, "--interface", w.dev)
+	} else {
+		out = append(out, "--ipv4")
+	}
+	return append(out, args...)
+}
+
 // Alive checks that the WAN device reaches the Internet: up to two attempts
 // straight out of the WAN device, never through Xray, the first to url (the
 // unblocked control destination) and the second to the Cloudflare trace. Any
@@ -181,10 +191,10 @@ func (w *WAN) Alive(ctx context.Context, url string) error {
 func (w *WAN) aliveOnce(ctx context.Context, url string) error {
 	ctx, cancel := context.WithTimeout(ctx, aliveMaxTime+aliveAttemptSlack)
 	defer cancel()
-	out, code, err := w.run.Exec(ctx, w.curl, "-sS", "--interface", w.dev,
+	out, code, err := w.run.Exec(ctx, w.curl, w.curlArgs(
 		"--connect-timeout", fmt.Sprint(int(aliveConnectTimeout/time.Second)),
 		"--max-time", fmt.Sprint(int(aliveMaxTime/time.Second)),
-		"-o", "/dev/null", "-w", "%{http_code}", url)
+		"-o", "/dev/null", "-w", "%{http_code}", url)...)
 	if err != nil {
 		return err
 	}
@@ -203,8 +213,8 @@ var ErrNoIP = errors.New("egress: trace has no valid ip")
 func (w *WAN) fetchIP(ctx context.Context) (netip.Addr, error) {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	out, code, err := w.run.Exec(ctx, w.curl, "-sS", "--interface", w.dev,
-		"--max-time", "6", "--max-filesize", "4096", TraceURL)
+	out, code, err := w.run.Exec(ctx, w.curl, w.curlArgs(
+		"--max-time", "6", "--max-filesize", "4096", TraceURL)...)
 	if err != nil {
 		return netip.Addr{}, err
 	}
