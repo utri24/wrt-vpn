@@ -61,6 +61,11 @@
    "pattern": "[A-Za-z0-9_-]{43}",
    "description": "43 characters of base64url"
   },
+  "wg_key": {
+   "type": "string",
+   "pattern": "[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=",
+   "description": "32 bytes in base64"
+  },
   "short_id": {
    "type": "string",
    "pattern": "([0-9a-f]{2}){0,8}",
@@ -770,6 +775,48 @@
     }
    },
    "required": [],
+   "additionalProperties": false
+  },
+  "wg": {
+   "type": "object",
+   "properties": {
+    "address": {
+     "$ref": "#/definitions/cidr4"
+    },
+    "peer_public_key": {
+     "$ref": "#/definitions/wg_key"
+    },
+    "endpoint_port": {
+     "$ref": "#/definitions/port"
+    },
+    "private_key_file": {
+     "$ref": "#/definitions/secret_file"
+    },
+    "mtu": {
+     "type": "integer",
+     "minimum": 1280,
+     "maximum": 1420
+    },
+    "table": {
+     "$ref": "#/definitions/table_id"
+    },
+    "pref": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 32764
+    },
+    "position": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 5
+    }
+   },
+   "required": [
+    "address",
+    "peer_public_key",
+    "endpoint_port",
+    "private_key_file"
+   ],
    "additionalProperties": false
   },
   "capture": {

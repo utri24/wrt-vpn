@@ -285,6 +285,16 @@ func TestBundleGoldenLoads(t *testing.T) {
 	}
 }
 
+func TestBundleWGGoldenLoads(t *testing.T) {
+	c, err := Load(filepath.Join("..", "..", "tooling", "bundle", "testdata", "golden-wg", "files", "etc", "wrt-priority.json"))
+	if err != nil {
+		t.Fatalf("golden wg bundle config does not load: %v", err)
+	}
+	if c.WG == nil || c.Paths[0].Gate != GateWG || c.TCPChain()[0] != "wg" {
+		t.Fatalf("unexpected wg config: %+v %+v", c.WG, c.Paths)
+	}
+}
+
 const wgKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 
 func wgConfig(path, section string) string {

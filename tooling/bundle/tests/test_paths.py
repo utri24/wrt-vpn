@@ -13,7 +13,7 @@ class PathRules(unittest.TestCase):
         for n in ("etc/config/network", "etc/dropbear/authorized_keys", "etc/dropbear/dropbear_ed25519_host_key",
                   "etc/ssh/utri-control/id_ed25519", "etc/ssh/wrt-utri-socks/known_hosts", "etc/xray/config.json",
                   "etc/xray-ts/config.json", "etc/wrt-priority.json", "etc/wrt-priority/x", "etc/wrt-endpoint/template.json",
-                  "etc/wrt-capture.conf", "etc/wrt-dns.json", "etc/utri-socks.conf", "etc/wrt-ts-exit.conf",
+                  "etc/wrt-wg/key", "etc/wrt-capture.conf", "etc/wrt-dns.json", "etc/utri-socks.conf", "etc/wrt-ts-exit.conf",
                   "etc/wrt-linkmon.conf", "etc/nftables.d/10-x.nft", "etc/tailscale/tailscaled.state", "etc/tailscale/authkey",
                   "etc/crontabs/root", "etc/mwan3.user", "etc/wrt-vpn/enabled-services", "etc/wrt-vpn/bundle-info",
                   "etc/wrt-vpn/root-password-hash", "etc/wrt-vpn/bundle-files"):
@@ -24,7 +24,7 @@ class PathRules(unittest.TestCase):
                   "etc/config/..", "etc/config/.x", "etc/config/a b", "etc/config/a\nb", "etc/shadow", "etc/passwd",
                   "etc/wrt-vpn/backup/x", "etc/wrt-vpn/migrate.d/x", "etc/wrt-vpn/apply.journal", "etc/wrt-vpn/confirm.pending",
                   "etc/xray/sub/x", "etc/nftables.d/x", "etc/dropbear/dropbear_rsa_host_key.pub", "etc/crontabs/other",
-                  "usr/sbin/x", "etc/init.d/x", "etc/rc.local"):
+                  "etc/wrt-wg/other", "etc/wrt-wg/key/x", "usr/sbin/x", "etc/init.d/x", "etc/rc.local"):
             self.assertIsNotNone(paths.path_problem(n), repr(n))
 
     def test_identity_files(self):

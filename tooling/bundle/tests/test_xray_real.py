@@ -34,6 +34,7 @@ def variants():
     g = support.golden_spec()
     return [
         ("golden", g),
+        ("wg", support.wg_spec()),
         ("no-xhttp-no-socks", mutated(g, ("hub.xhttp.enabled", False), ("relay.socks", DELETE),
                                       ("paths", {"order": ["proxy-welcome", "ts-nano"]}))),
     ]

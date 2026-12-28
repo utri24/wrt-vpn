@@ -12,8 +12,8 @@ import os
 import re
 
 from . import BundleError, paths
-from .spec import (MODEM_DEFAULT_METRIC, Secrets, modem_iface, modem_proto, mwan3_members, path_order, services, sta_entries,
-                   sta_network)
+from .spec import (MODEM_DEFAULT_METRIC, WG_MARK, Secrets, modem_iface, modem_proto, mwan3_members, path_order, services,
+                   sta_entries, sta_network)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(os.path.dirname(HERE), "templates")
@@ -24,8 +24,9 @@ PLACEHOLDER = re.compile(r"@[A-Z][A-Z0-9_]*@")
 # the one placeholder that is meant to survive: the hub endpoint refresh renders it
 ALLOWED_LEFTOVER = {"etc/wrt-endpoint/template.json": {"@WELCOME_IPV4@"}}
 
-UDP_PROBE_PORT = {"proxy-welcome": 19250, "ts-nano": 19251, "ts-exit": 19252}
+UDP_PROBE_PORT = {"proxy-welcome": 19250, "ts-nano": 19251, "ts-exit": 19252, "wg": 19254}
 TS_EXIT_MARK = 67108864  # 0x4000000
+WG_KEY_FILE = "etc/wrt-wg/key"
 
 
 def _read(*parts):
@@ -329,7 +330,15 @@ def render_mwan3_user(spec):
         else:
             events += '\t%s:connected|%s:disconnected)\n' % (n, n)
         events += '\t\t/usr/local/sbin/wrt-ts-reconnect "$INTERFACE:$ACTION" >/dev/null 2>&1\n\t\t;;\n'
-    return tpl(("conf", "mwan3.user"), {"EVENTS": events.rstrip("\n")})
+    wg = ""
+    if "wg" in spec:
+        # every tracker event of an uplink, the modem's `connected` included
+        uplinks = "|".join(it["name"] for it in spec["mwan3"]["interfaces"])
+        wg = ('# WireGuard path: ask the controller to reopen the tunnel (bounded, detached, best effort).\n'
+              'case "${INTERFACE:-}" in\n%s)\n'
+              '\t( timeout 10 /usr/bin/wrt-priority2 wg-reopen ) >/dev/null 2>&1 &\n'
+              '\t;;\nesac\n\n' % uplinks)
+    return tpl(("conf", "mwan3.user"), {"EVENTS": events.rstrip("\n"), "WG_REOPEN": wg})
 
 
 def render_ts_exit_conf(ts_exit):
@@ -367,6 +376,9 @@ def xray_config(spec, sec, welcome_address):
                           "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": copy.deepcopy(reality)}},
         "ts-exit": {"tag": "ts-exit", "protocol": "freedom", "streamSettings": {"sockopt": {"mark": TS_EXIT_MARK}}},
     }
+    if "wg" in order:
+        # like ts-exit: freedom with a mark, the kernel routes it into the tunnel
+        outbounds["wg"] = {"tag": "wg", "protocol": "freedom", "streamSettings": {"sockopt": {"mark": WG_MARK}}}
     if "ts-nano" in order:
         nano_enc = "none"
         if "ts_nano_encryption_file" in hub:
@@ -406,14 +418,16 @@ def xray_config(spec, sec, welcome_address):
                                     "settings": {"address": "1.1.1.1", "port": 53, "network": "udp"}})
             rules.append({"type": "field", "inboundTag": [name], "outboundTag": tag})
     cfg["routing"]["rules"] = rules + cfg["routing"]["rules"]
-    udp = [t for t in order if t in UDP_PROBE_PORT]
+    # the selectors start on the first path besides wg: traffic works without the controller
+    default = [t for t in order if t != "wg"]
+    udp = [t for t in default if t in UDP_PROBE_PORT]
     ctl = [t for t in ("proxy-welcome", "utri-ssh") if t in order]
     if not udp:
         raise BundleError("paths.order: at least one path with UDP is required")
     if not ctl:
         raise BundleError("paths.order: proxy-welcome or utri-ssh is required for the control balancer")
     cfg["routing"]["balancers"] = [
-        {"tag": "priority-tcp", "selector": [order[0]], "strategy": {"type": "random"}},
+        {"tag": "priority-tcp", "selector": [default[0]], "strategy": {"type": "random"}},
         {"tag": "priority-udp", "selector": [udp[0]], "strategy": {"type": "random"}},
         {"tag": "priority-ctl", "selector": ctl, "strategy": {"type": "random"}},
     ]
@@ -426,7 +440,8 @@ def priority_config(spec):
     order = path_order(spec)
     meta = {"ts-exit": {"gate": "tailscale", "local_dns": True},
             "ts-nano": {"gate": "tailscale"},
-            "proxy-welcome": {"backoff": True}}
+            "proxy-welcome": {"backoff": True},
+            "wg": {"gate": "wg", "local_dns": True}}
     socks_port = spec["relay"].get("socks", {}).get("local_port", 1088)
     out = []
     for tag in order:
@@ -447,6 +462,10 @@ def priority_config(spec):
                             "user": socks["remote_user"], "port": spec["relay"].get("port", 22)})
     else:
         del cfg["utri"]
+    if "wg" in spec:
+        wg = spec["wg"]
+        cfg["wg"] = {k: wg[k] for k in ("address", "peer_public_key", "endpoint_port", "mtu", "table", "pref") if k in wg}
+        cfg["wg"].update({"private_key_file": "/" + WG_KEY_FILE, "endpoint_file": "/etc/wrt-endpoint/address"})
     return cfg
 
 
@@ -535,6 +554,8 @@ def build_members(spec, secrets_dir, carry_over=None):
         out.add("etc/wrt-endpoint/target", _read("conf", "wrt-endpoint-target"))
         out.add("etc/wrt-endpoint/address", hub["ipv4"] + "\n")
         out.add("etc/wrt-priority.json", dump_json(priority_config(spec)))
+    if "wg" in spec:
+        out.add(WG_KEY_FILE, sec.read("wg.private_key_file", spec["wg"]["private_key_file"], "wgkey") + "\n", 0o600)
     if "capture" in spec:
         cap = spec["capture"]
         excl = list(cap.get("src_exclude_v4", []))
