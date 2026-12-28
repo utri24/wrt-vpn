@@ -390,6 +390,8 @@ def firewall_rule_errors(spec):
 WG_MARK = 134217728  # 0x8000000
 # routing tables the controller refuses for wg (internal/config reservedTables)
 WG_RESERVED_TABLES = (52, 100) + SYSTEM_TABLES
+# ip rule priority of wrt-capture
+CAPTURE_PRIORITY = 100
 # first ip rule priority mwan3 uses
 MWAN3_FIRST_PRIORITY = 1001
 
@@ -410,6 +412,19 @@ def wg_errors(spec):
         limit = min(limit, ts_exit_values(ts.get("ts_exit", {}))["p_skip"])
     if wg.get("pref", 900) + 1 >= limit:
         errs.append("wg.pref: pref and pref + 1 must be below %d" % limit)
+    # the controller refuses a priority that holds another rule, and it owns its table
+    prefs = {r["priority"] for r in spec.get("ip_rules", [])}
+    if "exit_node" in ts:
+        v = ts_exit_values(ts.get("ts_exit", {}))
+        prefs |= {v[k] for k in ("p_tailnet", "p_marked", "p_unreach", "p_skip")}
+    if "capture" in spec:
+        prefs.add(CAPTURE_PRIORITY)
+    pref = wg.get("pref", 900)
+    if prefs & {pref, pref + 1}:
+        errs.append("wg.pref: pref or pref + 1 is already used by another rule of this spec")
+    tables = {r["lookup"] for r in spec.get("ip_rules", [])} | {r.get("table") for r in spec.get("lan", {}).get("routes", [])}
+    if wg.get("table", 7870) in tables:
+        errs.append("wg.table: already used by lan.routes or ip_rules")
     if int(spec.get("mwan3", {}).get("mmx_mask", "0"), 0) & WG_MARK:
         errs.append("mwan3.mmx_mask: overlaps the mark of the wg path (0x%x)" % WG_MARK)
     return errs

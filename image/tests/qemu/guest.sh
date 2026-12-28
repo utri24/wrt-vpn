@@ -130,6 +130,10 @@ phase_restored() {
 	[ -z "$m" ] && ok "procd registered xray, xray-ts, tailscale and wrt-priority2 (started, not asserted healthy)" || fail "not registered with procd:$m ($(ubus call service list 2>/dev/null | grep -oE '^\s+"[a-z0-9_.-]+"' | tr -d ' \n'))"
 	# the root password hash of the bundle is in /etc/shadow
 	[ "$(awk -F: '$1=="root"{print $2}' /etc/shadow)" = "$(head -n 1 $W/root-password-hash)" ] && ok "root password hash applied from the bundle" || fail "root hash not applied"
+	# the tunnel key is part of the kept configuration, with its mode
+	mkdir -p /etc/wrt-wg && (umask 077; echo test > /etc/wrt-wg/key)
+	sysupgrade -b /tmp/keep.tgz >/dev/null 2>&1 && tar -tvzf /tmp/keep.tgz | grep -q '^-rw------- .*etc/wrt-wg/key$' && ok "sysupgrade keeps /etc/wrt-wg/key with mode 600" || fail "tunnel key not kept: $(tar -tvzf /tmp/keep.tgz 2>/dev/null | grep wrt-wg)"
+	rm -rf /etc/wrt-wg /tmp/keep.tgz
 	# every file the bundle lists is in place
 	m=""; n=0; while read -r p; do [ -n "$p" ] || continue; n=$((n + 1)); [ -e "/$p" ] || m="$m $p"; done < "$W/bundle-files"
 	[ -z "$m" ] && [ "$n" -gt 10 ] && ok "all $n files of bundle-files are present" || fail "bundle-files missing:$m"
