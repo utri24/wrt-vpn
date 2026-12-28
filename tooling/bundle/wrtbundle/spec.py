@@ -388,8 +388,9 @@ def firewall_rule_errors(spec):
 
 # firewall mark of the tunnel traffic (internal/wgtun Mark); also its mask
 WG_MARK = 134217728  # 0x8000000
-# routing tables the controller refuses for wg (internal/config reservedTables)
-WG_RESERVED_TABLES = (52, 100) + SYSTEM_TABLES
+# the tunnel owns its routing table: the numbers below are left to mwan3 (one per
+# uplink), Tailscale, wrt-capture and the system
+WG_FIRST_TABLE = 1000
 # ip rule priority of wrt-capture
 CAPTURE_PRIORITY = 100
 # first ip rule priority mwan3 uses
@@ -403,8 +404,8 @@ def wg_errors(spec):
     errs = []
     if "hub" not in spec:
         errs.append("wg: needs the hub section")
-    if wg.get("table") in WG_RESERVED_TABLES:
-        errs.append("wg.table: reserved table")
+    if wg.get("table", 7870) < WG_FIRST_TABLE:
+        errs.append("wg.table: must be %d or higher" % WG_FIRST_TABLE)
     # two rules, pref and pref + 1, ahead of the mwan3, Tailscale and ts-exit rules
     limit = MWAN3_FIRST_PRIORITY
     ts = spec.get("tailscale", {})
@@ -413,7 +414,9 @@ def wg_errors(spec):
     if wg.get("pref", 900) + 1 >= limit:
         errs.append("wg.pref: pref and pref + 1 must be below %d" % limit)
     # the controller refuses a priority that holds another rule, and it owns its table
-    # (a rule without a priority gets one from netifd, far above the limit)
+    for i, r in enumerate(spec.get("ip_rules", [])):
+        if "priority" not in r:  # the kernel would pick one that depends on the boot order
+            errs.append("ip_rules[%d].priority: required next to the wg section" % i)
     prefs = {r["priority"] for r in spec.get("ip_rules", []) if "priority" in r}
     if "exit_node" in ts:
         v = ts_exit_values(ts.get("ts_exit", {}))
