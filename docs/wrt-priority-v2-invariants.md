@@ -72,7 +72,7 @@ They apply when the config has a `wg` section.
 | W1 | wg-fail-closed | A packet carrying the `wg` mark leaves only through the tunnel interface, over IPv4 and IPv6, whatever happens to ip rules, routes or the interface. The path is not eligible before the guard that enforces this is installed. |
 | W2 | opener-first | No tunnel packet leaves from a new source port, or to a new hub endpoint, before an opener was sent from that port to that endpoint. Known limit: after an uplink change the existing flow may send over the new uplink until the reopen. |
 | W3 | one-tunnel-op | At most one tunnel operation runs at a time, never on the owner goroutine. In shadow mode nothing is ever written. |
-| W4 | bounded-rotation | Flow opens caused by failures follow the back-off (30 s to 900 s), whatever the trigger. No open happens while the WAN check over the active uplink fails. |
+| W4 | bounded-rotation | Flow opens caused by failures follow the back-off (30 s to 900 s), whatever the trigger. No open starts unless the last WAN check passed, made after the last uplink change the owner had seen. Known limit: the uplink can change between that check and the end of the open; the change then asks for the next open, which is checked again. |
 | W5 | wg-is-optional | A tunnel failure of any kind makes only the `wg` path ineligible. It never stops the controller and never blocks probes, syncs or switches of the other paths. The one exception: a repair in progress may delay the confirmation of `wg` itself by at most 15 s. |
 
 ## Liveness invariants

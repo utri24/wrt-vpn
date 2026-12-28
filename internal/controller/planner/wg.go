@@ -249,8 +249,16 @@ func (v *View) ResetFlow(tag string, now time.Time) {
 		if fo {
 			ns.NextFailOpenRound = now
 		} else {
-			ns.NextRecovery = now
+			ns.NextRecovery, ns.recoverAgain = now, ns.RecoveryOpen > 0
 		}
+	}
+}
+
+// recoveryDone schedules the next recovery tick after the last probe of one.
+func (v *View) recoveryDone(ns *NetView, at time.Time) {
+	ns.NextRecovery = at.Add(v.recoveryInterval(ns))
+	if ns.recoverAgain {
+		ns.NextRecovery, ns.recoverAgain = at, false
 	}
 }
 
@@ -264,7 +272,7 @@ func (v *View) Retire(net, tag string, now time.Time) {
 	delete(ns.Inflight, tag)
 	if in.Reason == ReasonRecovery && ns.RecoveryOpen > 0 {
 		if ns.RecoveryOpen--; ns.RecoveryOpen == 0 {
-			ns.NextRecovery = now.Add(v.recoveryInterval(ns))
+			v.recoveryDone(ns, now)
 		}
 	}
 }

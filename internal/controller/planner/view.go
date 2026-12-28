@@ -102,6 +102,9 @@ type NetView struct {
 	// LastEarlyRecovery is when the DERP-cleared trigger last pulled this
 	// net's recovery tick forward (zero: never); see View.SetPeer.
 	LastEarlyRecovery time.Time
+	// recoverAgain: a new tunnel flow came up while recovery probes were
+	// running; the next tick follows them at once.
+	recoverAgain bool
 }
 
 // EarlyRecoveryMinGap is the rate limit of the DERP-cleared recovery tick: at
@@ -557,7 +560,7 @@ func (v *View) observe(o health.Observation, now time.Time, probe bool) bool {
 			})
 		}
 		if ns.RecoveryOpen == 0 {
-			ns.NextRecovery = o.At.Add(v.recoveryInterval(ns))
+			v.recoveryDone(ns, o.At)
 		}
 	case ReasonBurst:
 		if b := ns.burstFor(o.Path); b != nil {

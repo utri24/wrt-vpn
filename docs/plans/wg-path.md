@@ -90,7 +90,9 @@ validated `wg` route in the current Xray generation; without one, probe and
 handshake reasons wait.
 
 The WAN check uses IPv4 and is not bound to a device: like the opener it is an
-unmarked IPv4 packet of the router, so routing and mwan3 treat both alike. On an mwan3 router a policy switch is announced by `wg-reopen` from
+unmarked IPv4 packet of the router, so routing and mwan3 treat both alike.
+A mwan3 rule for the hub address or the check's destination alone would break this;
+do not add one on a router with a `wg` path. On an mwan3 router a policy switch is announced by `wg-reopen` from
 `/etc/mwan3.user`; the fingerprint covers other routers.
 
 ### When to open: `planner.WGPolicy` (pure)
