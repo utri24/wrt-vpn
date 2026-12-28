@@ -297,3 +297,24 @@ func TestWGRetire(t *testing.T) {
 		t.Fatalf("in flight %v, open %d", h.v.TCP.busy("wg"), h.v.TCP.RecoveryOpen)
 	}
 }
+
+// Recovery probes of other paths that end after the open must not push the
+// early probe of the new flow away.
+func TestWGResetFlowKeepsEarlyRecoveryAcrossBatch(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected = "proxy-welcome"
+	h.reject("wg")
+	probes := probeSet(h.step(), NetTCP, ReasonRecovery)
+	if !probes["ts-exit"] || !probes["ts-nano"] || probes["wg"] {
+		t.Fatalf("starting recovery probes: %v", probes)
+	}
+	h.at(time.Second)
+	delete(h.v.KernelRejected, "wg")
+	h.v.ResetFlow("wg", h.now)
+	h.at(2 * time.Second)
+	h.tcp("ts-exit", health.ClassPath)
+	h.tcp("ts-nano", health.ClassPath)
+	if !probeSet(h.step(), NetTCP, ReasonRecovery)["wg"] {
+		t.Fatalf("no early probe of wg, next recovery at %v", h.v.TCP.NextRecovery)
+	}
+}

@@ -72,6 +72,8 @@ type wgState struct {
 	opens      int64
 	lastReason string
 	wanSig     string
+	wanSeq     uint64 // counts uplink changes; a verify of an older one is void
+	verifySeq  uint64
 	wanHeld    bool
 	noTools    bool
 	graceUntil time.Time
@@ -114,12 +116,17 @@ func (l *Loop) wgTick(now time.Time) {
 	if l.d.WANSig != nil && l.d.WGW != nil {
 		if sig := l.d.WANSig(); sig != "" {
 			if w.wanSig != "" && w.wanSig != sig {
-				w.policy.Raise(planner.WGWANChange, now)
+				l.wgUplinkChanged(now)
 			}
 			w.wanSig = sig
 		}
 	}
 	l.wgCheckNow(now)
+}
+
+func (l *Loop) wgUplinkChanged(now time.Time) {
+	l.wg.wanSeq++
+	l.wg.policy.Raise(planner.WGWANChange, now)
 }
 
 func (l *Loop) wgCheckNow(now time.Time) {
@@ -180,6 +187,7 @@ func (l *Loop) wgStartCheck() {
 
 func (l *Loop) wgStartVerify(reason planner.WGReason, now time.Time) {
 	l.wgGrace(now)
+	l.wg.verifySeq = l.wg.wanSeq
 	wan, url, probeData, genCtx := l.d.WGWAN, l.cfg.ControlDest, reason.NeedsProbe(), l.genCtx
 	act := planner.ProbeAction{Net: planner.NetTCP, Path: l.wg.tag, Gen: l.view.Gen}
 	l.wgSubmit(wgVerify, func(ctx context.Context) *wgRes {
@@ -225,49 +233,57 @@ func (l *Loop) wgStartOpen(reason planner.WGReason, now time.Time) {
 }
 
 // wgGrace starts the grace of a repair of the selected path, unless one is
-// running. It ends WGGrace after the confirmation time and is not extended
-// within a round.
+// running. It ends WGGrace after the confirmation time, the earlier one when
+// both nets are on the path, and is not extended within a round.
 func (l *Loop) wgGrace(now time.Time) {
 	w := l.wg
 	if l.view.Repair != nil {
 		return
 	}
-	var ns *planner.NetView
-	switch w.tag {
-	case l.view.TCP.Selected:
-		ns = &l.view.TCP
-	case l.view.UDP.Selected:
-		ns = &l.view.UDP
-	default:
+	selected := false
+	var until time.Time
+	for _, ns := range []*planner.NetView{&l.view.TCP, &l.view.UDP} {
+		if ns.Selected != w.tag {
+			continue
+		}
+		selected = true
+		r := ns.Round
+		if !ns.DownSince.IsZero() || r != nil && r.Kind == planner.RoundFailover && r.ConfirmDone {
+			return // already confirmed down
+		}
+		var end time.Time
+		if r != nil && r.Kind == planner.RoundFailover {
+			end = r.ConfirmAt.Add(planner.WGGrace)
+		} else if l.wgFailing(ns) {
+			end = now.Add(planner.ConfirmDelay + planner.WGGrace) // a round is about to open
+		}
+		if r != nil && r.OpenedAt.Before(w.graceUntil) && (end.IsZero() || w.graceUntil.Before(end)) {
+			end = w.graceUntil
+		}
+		if !end.IsZero() && (until.IsZero() || end.Before(until)) {
+			until = end
+		}
+	}
+	if !selected {
 		return
 	}
-	if !ns.DownSince.IsZero() {
-		return // already confirmed down
-	}
-	confirm := now
-	r := ns.Round
-	if r != nil && r.Active == w.tag && r.Kind == planner.RoundFailover {
-		if r.ConfirmDone {
-			return
-		}
-		confirm = r.ConfirmAt
-	} else {
-		for _, p := range ns.Chain {
-			if p.Tag != w.tag {
-				continue
-			}
-			if o, ok := p.Ledger.Latest(); ok && health.CountsAsDown(o) && o.Gen.Same(l.gen) {
-				confirm = now.Add(planner.ConfirmDelay) // a round is about to open
-			}
-		}
-	}
-	until := confirm.Add(planner.WGGrace)
-	if r != nil && r.OpenedAt.Before(w.graceUntil) && w.graceUntil.Before(until) {
-		until = w.graceUntil
+	if until.IsZero() {
+		until = now.Add(planner.WGGrace)
 	}
 	l.view.Repair = &planner.Repair{Tag: w.tag, Until: until}
 	w.graceUntil = until
 	l.sched.Add(wgGraceKey, until, nil)
+}
+
+// wgFailing reports that the newest result of the path on ns is down.
+func (l *Loop) wgFailing(ns *planner.NetView) bool {
+	for _, p := range ns.Chain {
+		if p.Tag == l.wg.tag {
+			o, ok := p.Ledger.Latest()
+			return ok && health.CountsAsDown(o) && o.Gen.Same(l.gen)
+		}
+	}
+	return false
 }
 
 // wgGraceOver: a repair that outlasts its grace counts as a rejection for the
@@ -423,7 +439,7 @@ func (l *Loop) wgStatus(st wgtun.Status, now time.Time) {
 // wgVerified decides after a verify whether to open.
 func (l *Loop) wgVerified(r workResult, now time.Time) {
 	w := l.wg
-	if !r.gen.Same(l.gen) {
+	if !r.gen.Same(l.gen) || w.verifySeq != w.wanSeq {
 		return // the reason stays; verify again
 	}
 	if r.wg.wanErr != nil {
@@ -538,7 +554,7 @@ func (l *Loop) wgReopen(rq Request, now time.Time) {
 	case l.d.WGW == nil:
 		l.respond(rq.reply, Response{Err: "shadow mode: the tunnel is not written"})
 	default:
-		l.wg.policy.Raise(planner.WGWANChange, now)
+		l.wgUplinkChanged(now)
 		l.wgKick(now)
 		l.iterate(now)
 		l.respond(rq.reply, Response{OK: true})
