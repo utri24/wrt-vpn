@@ -14,7 +14,10 @@ import (
 
 const speedLedgerFile = "speed.budget"
 
-type speedLedger struct{ path string }
+type speedLedger struct {
+	path   string
+	booked func() // tests: called after a charge was written
+}
 
 type speedDay struct {
 	Day   string `json:"day"` // local date, YYYY-MM-DD
@@ -79,6 +82,9 @@ func (g speedLedger) charge(now time.Time, n, budget int64) (speedDay, bool) {
 	booked := speedDay{r.Day, r.Bytes + n}
 	if g.write(booked) != nil {
 		return r, false
+	}
+	if g.booked != nil {
+		g.booked()
 	}
 	return booked, true
 }

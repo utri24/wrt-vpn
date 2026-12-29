@@ -49,12 +49,12 @@ type speedSample struct {
 
 // speedRes is the outcome of one job.
 type speedRes struct {
-	seq     uint64
-	sample  speedSample // the read; after a download, the third one
-	up      bool        // second read: the uplink is up
-	charged bool        // the download was booked and started
-	day     speedDay    // the ledger after the booking
-	dl      probe.SpeedResult
+	seq    uint64
+	sample speedSample // the read; after a download, the third one
+	up     bool        // second read: the uplink is up
+	skip   string      // why the download was not started ("": it was)
+	day    speedDay    // the ledger after the booking
+	dl     probe.SpeedResult
 }
 
 type speedSwap struct {
@@ -93,7 +93,7 @@ func newSpeedState(cfg *config.Config, d Deps) *speedState {
 	}
 	c := *cfg.Speed
 	return &speedState{
-		cfg: c, ledger: speedLedger{filepath.Join(cfg.StateDir, speedLedgerFile)},
+		cfg: c, ledger: speedLedger{path: filepath.Join(cfg.StateDir, speedLedgerFile)},
 		pol: planner.NewSpeedPolicy(planner.SpeedParams{
 			SlowMbit: c.SlowMbit, Ratio: c.Ratio, Confirm: c.Confirm, Hold: c.Hold.D(),
 		}),
@@ -296,16 +296,33 @@ func (l *Loop) speedStartDownload() {
 		path = s.b
 	}
 	ledger, fetch, charge, budget := s.ledger, l.d.Speed, s.cfg.Charge(), s.cfg.DailyBytes()
+	iface, up, gen := s.cfg.WANInterface, l.d.Uplink, l.gen.Xray
 	l.speedSubmit(func(ctx context.Context) *speedRes {
 		res := &speedRes{}
-		if ctx.Err() != nil {
+		// The uplink again: the owner's checks took a moment.
+		c, cancel := context.WithTimeout(ctx, speedUplinkTimeout)
+		defer cancel()
+		if !up.Up(c, iface) || c.Err() != nil {
+			res.skip = "uplink"
 			return res
 		}
-		res.day, res.charged = ledger.charge(l.clk.Now(), charge, budget)
-		if res.charged {
-			res.dl = fetch.Speed(ctx, path)
-			res.sample = l.speedCounters(ctx)
+		booked := false
+		if res.day, booked = ledger.charge(l.clk.Now(), charge, budget); !booked {
+			res.skip = "budget"
+			return res
 		}
+		// Right before the start: still the booked day, and the Xray process
+		// whose routes were checked.
+		if l.clk.Now().Format(time.DateOnly) > res.day.Day {
+			res.skip = "midnight"
+			return res
+		}
+		if x, ok := l.readGen(); !ok || x != gen || ctx.Err() != nil {
+			res.skip = "generation"
+			return res
+		}
+		res.dl = fetch.Speed(ctx, path)
+		res.sample = l.speedCounters(ctx)
 		return res
 	})
 }
@@ -399,6 +416,8 @@ func (l *Loop) speedVoid(res *speedRes) string {
 	switch {
 	case !ok || res.sample.gen != l.gen.Xray:
 		return "counters"
+	case n < res.dl.Bytes:
+		return "not-through-path"
 	case (n-res.dl.Bytes)*5 > res.dl.Bytes:
 		return "foreign-traffic"
 	}
@@ -410,9 +429,14 @@ func (l *Loop) speedVoid(res *speedRes) string {
 
 func (l *Loop) speedDownloaded(res *speedRes, now time.Time) {
 	s := l.speed
-	if !res.charged {
+	if res.skip != "" {
 		s.downloaded = len(s.rates) > 0
-		l.speedEnd("budget", now)
+		l.speedEnd(res.skip, now)
+		return
+	}
+	// Nothing measured under an Xray process that is gone may count.
+	if x, ok := l.readGen(); !ok || x != l.gen.Xray {
+		l.speedEnd("generation", now)
 		return
 	}
 	if why := l.speedVoid(res); why != "" {

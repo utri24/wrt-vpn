@@ -539,7 +539,7 @@ func TestSpeedBudgetRestartAndMidnight(t *testing.T) {
 }
 
 func TestSpeedLedger(t *testing.T) {
-	g := speedLedger{filepath.Join(t.TempDir(), "speed.budget")}
+	g := speedLedger{path: filepath.Join(t.TempDir(), "speed.budget")}
 	day := time.Date(2026, 12, 15, 23, 59, 59, 0, time.UTC)
 	charge := func(now time.Time, want bool, used int64) {
 		t.Helper()
@@ -619,5 +619,39 @@ func TestSpeedMoved(t *testing.T) {
 		if n, ok := speedMoved(from, tc.to); n != tc.n || ok != tc.ok {
 			t.Errorf("%s: %d %v", name, n, ok)
 		}
+	}
+}
+
+// Between the booking and the start: a new day, another Xray process or a lost
+// uplink start nothing.
+func TestSpeedNothingStartsAfterAChange(t *testing.T) {
+	for name, change := range map[string]func(s *speedEnv){
+		"midnight":   func(s *speedEnv) { s.clk.Advance(24 * time.Hour) },
+		"generation": func(s *speedEnv) { s.host.SetXrayGen("200:1", nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var changed atomic.Bool
+			s := startSpeed(t, opts{}, func(s *speedEnv) {
+				s.l.speed.ledger.booked = func() {
+					if !changed.Swap(true) {
+						change(s)
+					}
+				}
+			})
+			s.runUntil(3*time.Minute, "a booking", changed.Load)
+			s.runGated(2 * time.Second) // less than the idle sample of a next try
+			if r := s.records(); len(r) != 0 {
+				t.Fatalf("download started: %+v", r)
+			}
+		})
+	}
+}
+
+// A body that did not move Xray's counters did not use the path.
+func TestSpeedBodyOutsideThePathIsVoid(t *testing.T) {
+	s := startSpeed(t, opts{}, func(s *speedEnv) { s.foreign = -(1 << 20) })
+	s.runUntil(3*time.Minute, "a comparison", func() bool { return len(s.compares()) > 0 })
+	if d := s.compares()[0].Detail; !strings.Contains(d, "void=not-through-path") {
+		t.Fatalf("event %q", d)
 	}
 }
