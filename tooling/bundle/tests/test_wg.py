@@ -55,6 +55,11 @@ class Rendering(support.Workdir):
         self.assertEqual(changed, {"etc/xray/config.json", "etc/wrt-endpoint/template.json", "etc/wrt-priority.json",
                                    "etc/mwan3.user"})
 
+    def test_needs_another_udp_path(self):
+        spec = mutated(base(), ("paths", {"order": ["ts-exit", "utri-ssh"]}))
+        with self.assertRaisesRegex(BundleError, "another path with UDP besides ts-exit"):
+            self.build(spec)
+
     def test_controller_config(self):
         cfg = json.loads(self.files()["etc/wrt-priority.json"])
         self.assertEqual(cfg["paths"][0], {"tag": "wg", "gate": "wg", "local_dns": True, "udp_probe_port": 19254})
