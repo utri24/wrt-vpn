@@ -566,3 +566,22 @@ func TestWGUDPReturnsByBurstOnly(t *testing.T) {
 		t.Fatalf("udp on %s after %d passes", h.v.UDP.Selected, passes)
 	}
 }
+
+// A new flow cancels the UDP round its predecessor opened: a candidate's late
+// pass does not move UDP off it.
+func TestWGResetFlowCancelsUDPRound(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected = "ts-exit"
+	h.tcp("wg", health.ClassPath)
+	h.obs(NetUDP, "wg", health.ClassUnknown, UDPTimeoutReason)
+	h.step()
+	if r := h.v.UDP.Round; r == nil || r.Kind != RoundUDPTimeout {
+		t.Fatalf("round %+v", r)
+	}
+	h.at(time.Second)
+	h.v.ResetFlow("wg", h.now)
+	h.obs(NetUDP, "ts-exit", health.ClassOK, "")
+	if s := switches(h.step(), NetUDP); len(s) != 0 || h.v.UDP.Selected != "wg" {
+		t.Fatalf("switches %v", s)
+	}
+}

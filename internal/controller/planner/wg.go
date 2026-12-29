@@ -276,6 +276,9 @@ func (v *View) ResetFlow(tag string, now time.Time) {
 			if r.Kind == RoundFailover && r.Active == tag {
 				r.ConfirmDone, r.ConfirmAt = false, now
 			}
+			if r.Kind == RoundUDPTimeout && r.Active == tag {
+				ns.Round = nil // its timeouts were about the old flow
+			}
 		}
 		if ns.Selected == tag {
 			ns.NextActive, ns.DownSince, ns.LocalFast, ns.UDPTimeouts = now, time.Time{}, false, 0
