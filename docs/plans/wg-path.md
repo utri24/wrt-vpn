@@ -143,9 +143,8 @@ an error, and the late result is ignored by probe identity (each dispatch has a
 sequence number), so it cannot touch a newer probe. No `wg` probe is started while
 the path is rejected or under repair, except the verify probe.
 
-5. **UDP leaves a frozen tunnel early.** When TCP is not on `wg` and its own evidence says the
-   path is down (TCP state failed or in back-off, or its newest TCP result counts as down), one UDP
-   timeout opens the UDP round instead of three. TCP must still be healthy where it is. UDP returns
+5. **UDP leaves a frozen tunnel early.** When TCP is not on `wg` and the newest TCP result of
+   the path in this generation is down, one UDP timeout opens the UDP round instead of three. TCP must still be healthy where it is. UDP returns
    by the normal burst. A new flow cancels a UDP round that the old one opened.
 
 So a quick repair closes the round without a switch, and a slow one costs at most

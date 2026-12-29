@@ -491,17 +491,18 @@ func TestWGUDPTimeoutThreshold(t *testing.T) {
 		tcp  func(h *hh)
 		want int
 	}{
-		"failed":             {false, state(health.Failed), 1},
-		"back-off":           {false, state(health.Backoff), 1},
-		"newest is down":     {false, down(health.ClassPath), 1},
-		"newest is unknown":  {false, down(health.ClassUnknown), 1},
-		"newest is ok":       {false, down(health.ClassOK), UDPTimeoutN},
-		"newest is target":   {false, down(health.ClassTarget), UDPTimeoutN},
-		"failed, then alive": {false, func(h *hh) { h.tcp("wg", health.ClassTarget); h.v.TCP.path("wg").State = health.Failed }, UDPTimeoutN},
-		"no evidence":        {false, func(*hh) {}, UDPTimeoutN},
-		"old generation":     {false, func(h *hh) { h.tcp("wg", health.ClassPath); h.v.Gen.Xray = "101" }, UDPTimeoutN},
-		"tcp healthy on wg":  {true, down(health.ClassOK), UDPTimeoutN},
-		"tcp down, still on": {true, down(health.ClassPath), 0},
+		"failed, no result":   {false, state(health.Failed), UDPTimeoutN},
+		"back-off, no result": {false, state(health.Backoff), UDPTimeoutN},
+		"newest is down":      {false, down(health.ClassPath), 1},
+		"newest is unknown":   {false, down(health.ClassUnknown), 1},
+		"newest is ok":        {false, down(health.ClassOK), UDPTimeoutN},
+		"newest is target":    {false, down(health.ClassTarget), UDPTimeoutN},
+		"failed, then alive":  {false, func(h *hh) { h.tcp("wg", health.ClassTarget); h.v.TCP.path("wg").State = health.Failed }, UDPTimeoutN},
+		"failed, then local":  {false, func(h *hh) { h.tcp("wg", health.ClassPath); h.tcp("wg", health.ClassLocal) }, UDPTimeoutN},
+		"no evidence":         {false, func(*hh) {}, UDPTimeoutN},
+		"old generation":      {false, func(h *hh) { h.tcp("wg", health.ClassPath); h.v.Gen.Xray = "101" }, UDPTimeoutN},
+		"tcp healthy on wg":   {true, down(health.ClassOK), UDPTimeoutN},
+		"tcp down, still on":  {true, down(health.ClassPath), 0},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

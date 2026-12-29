@@ -227,7 +227,7 @@ stateDiagram-v2
 | failed, a run of ≥ 2 passes then a down result (a fresh outage, not flakiness) | Failover |
 | failed (by ratio) | Flaky |
 | Newest result down, this generation | Failover |
-| UDP only: 3 consecutive UDP timeouts while TCP is healthy. One is enough on a `wg` path that TCP is not on and finds down (failed, back-off, or newest TCP result down) | UDPTimeout |
+| UDP only: 3 consecutive UDP timeouts while TCP is healthy. One is enough on a `wg` path that TCP is not on and whose newest TCP result is down | UDPTimeout |
 
 ### Failover round
 
