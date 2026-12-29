@@ -47,13 +47,13 @@ func (v *View) swapSlow(ns *NetView, order []*health.Path) []*health.Path {
 // SetSlow installs a swap; B's recovery probe is due at once.
 func (v *View) SetSlow(s Slow, now time.Time) {
 	v.TCP.Slow = &s
-	v.TCP.recoverNow(now)
+	v.TCP.recoverBy(now)
 }
 
 // EndSlow removes the swap; A's recovery probe is due at once.
 func (v *View) EndSlow(now time.Time) {
 	v.TCP.Slow = nil
-	v.TCP.recoverNow(now)
+	v.TCP.recoverBy(now)
 }
 
 // SpeedPair returns the selected TCP path a and the path b directly below it

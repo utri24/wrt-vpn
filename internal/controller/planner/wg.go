@@ -280,30 +280,40 @@ func (v *View) ResetFlow(tag string, now time.Time) {
 			at = end
 		}
 		switch {
-		case at.Equal(now):
-			ns.LastEarlyRecovery = now
-			if fo {
-				ns.NextFailOpenRound = now
-			} else {
-				ns.recoverNow(now)
-			}
-		case !fo && ns.NextRecovery.After(at):
-			ns.NextRecovery, ns.LastEarlyRecovery = at, at
+		case fo && at.Equal(now):
+			ns.LastEarlyRecovery, ns.NextFailOpenRound = now, now
+		case !fo && (ns.recoverBy(at) || at.Equal(now)):
+			ns.LastEarlyRecovery = at
 		}
 	}
 }
 
-// recoverNow makes the recovery tick due at once, or right after the one that
-// is running.
-func (ns *NetView) recoverNow(now time.Time) {
-	ns.NextRecovery, ns.recoverAgain = now, ns.RecoveryOpen > 0
+// recoverBy makes the next recovery tick due at the given time, or right after
+// the one that is running if that ends later. It reports whether that is
+// earlier than planned.
+func (ns *NetView) recoverBy(at time.Time) bool {
+	if ns.RecoveryOpen > 0 {
+		if !ns.recoverAt.IsZero() && !at.Before(ns.recoverAt) {
+			return false
+		}
+		ns.recoverAt = at
+		return true
+	}
+	if !at.Before(ns.NextRecovery) {
+		return false
+	}
+	ns.NextRecovery = at
+	return true
 }
 
 // recoveryDone schedules the next recovery tick after the last probe of one.
 func (v *View) recoveryDone(ns *NetView, at time.Time) {
 	ns.NextRecovery = at.Add(v.recoveryInterval(ns))
-	if ns.recoverAgain {
-		ns.NextRecovery, ns.recoverAgain = at, false
+	if !ns.recoverAt.IsZero() {
+		if ns.recoverAt.Before(ns.NextRecovery) {
+			ns.NextRecovery = ns.recoverAt
+		}
+		ns.recoverAt = time.Time{}
 	}
 }
 

@@ -408,3 +408,25 @@ func TestWGResetFlowKeepsEarlyRecoveryAcrossBatch(t *testing.T) {
 		t.Fatalf("no early probe of wg, next recovery at %v", h.v.TCP.NextRecovery)
 	}
 }
+
+// The same inside the gap: the postponed request survives the running batch.
+func TestWGPostponedRecoveryAcrossBatch(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected = "proxy-welcome"
+	h.v.TCP.LastEarlyRecovery = h.now
+	h.reject("wg")
+	h.step()
+	h.at(30 * time.Second)
+	delete(h.v.KernelRejected, "wg")
+	h.v.ResetFlow("wg", h.now)
+	h.at(31 * time.Second)
+	h.tcp("ts-exit", health.ClassPath)
+	h.tcp("ts-nano", health.ClassPath)
+	if probeSet(h.step(), NetTCP, ReasonRecovery)["wg"] {
+		t.Fatal("early probe inside the gap")
+	}
+	h.at(EarlyRecoveryMinGap)
+	if !probeSet(h.step(), NetTCP, ReasonRecovery)["wg"] {
+		t.Fatalf("no postponed probe of wg, next recovery at %v", h.v.TCP.NextRecovery)
+	}
+}

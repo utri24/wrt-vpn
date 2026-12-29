@@ -113,13 +113,20 @@ func chaosWGActions() []chaosAction {
 			w := c.wg
 			m := []wgtun.Method{wgtun.Direct, wgtun.Carried}[c.pick(2)]
 			w.set(func() { w.frozenBy[m] = true })
-			c.addFault(&fault{name: "F16 " + m.String(), heal: func() { w.set(func() { delete(w.frozenBy, m) }) }})
+			name := "F16 " + m.String()
+			c.addFault(&fault{name: name, heal: func() {
+				if !c.hasFault(name) { // another one may overlap
+					w.set(func() { delete(w.frozenBy, m) })
+				}
+			}})
 			c.logf("F16 %s flows are frozen", m)
 		}},
 		{3, "carrier dead", func(c *chaos) {
 			w := c.wg
 			w.k.CarrierDead = true
-			c.addFault(&fault{name: "tunnel carrier dead", heal: func() { w.k.CarrierDead = false }})
+			c.addFault(&fault{name: "tunnel carrier dead", heal: func() {
+				w.k.CarrierDead = c.hasFault("tunnel carrier dead")
+			}})
 			c.logf("nothing comes back through the carrier")
 		}},
 		{2, "late reply", func(c *chaos) {

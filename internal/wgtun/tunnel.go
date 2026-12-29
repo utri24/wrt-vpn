@@ -209,9 +209,14 @@ func (t *Tunnel) bringUp(ctx context.Context, dst netip.AddrPort, method Method)
 // the peer the hub endpoint and its allowed IPs.
 func (t *Tunnel) move(ctx context.Context, dst netip.AddrPort) error {
 	dev, key := t.cfg.Interface, t.cfg.PeerPublicKey
-	// 10. The handshake.
+	// 10. The handshake. The context keeps a slow command inside the window.
+	wctx, cancel := context.WithTimeout(ctx, handshakeWait)
+	defer cancel()
 	for end := t.clk.Now().Add(handshakeWait); ; {
-		hs, err := t.peerValue(ctx, "latest-handshakes")
+		hs, err := t.peerValue(wctx, "latest-handshakes")
+		if wctx.Err() != nil && ctx.Err() == nil {
+			return ErrNoHandshake
+		}
 		if err != nil {
 			return err
 		}
@@ -221,7 +226,10 @@ func (t *Tunnel) move(ctx context.Context, dst netip.AddrPort) error {
 		if !t.clk.Now().Before(end) {
 			return ErrNoHandshake
 		}
-		if err := t.sleep(ctx, handshakePoll); err != nil {
+		if err := t.sleep(wctx, handshakePoll); err != nil {
+			if ctx.Err() == nil {
+				return ErrNoHandshake
+			}
 			return err
 		}
 	}
