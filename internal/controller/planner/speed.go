@@ -57,8 +57,8 @@ func (v *View) EndSlow(now time.Time) {
 }
 
 // SpeedPair returns the selected TCP path a and the path b directly below it
-// in the effective order ("" when there is none). ok: b may be measured
-// against a. It never looks further down. A utri-socks path is never b: no
+// in the effective order ("" when there is none). ok: both passed what is
+// known of them and b may be measured against a. It never looks further down. A utri-socks path is never b: no
 // session is held for a measurement.
 func (v *View) SpeedPair(now time.Time) (a, b string, ok bool) {
 	ns := &v.TCP
@@ -70,7 +70,8 @@ func (v *View) SpeedPair(now time.Time) (a, b string, ok bool) {
 		}
 		p := order[i+1]
 		_, disabled := v.SelfDisabled[p.Tag]
-		bad := v.isLastResort(p.Tag) || v.isUtri(p.Tag) || (p.Tailnet && v.DERPRelay) ||
+		_, aDisabled := v.SelfDisabled[a]
+		bad := aDisabled || v.rejected(order[i]) || v.isLastResort(p.Tag) || v.isUtri(p.Tag) || (p.Tailnet && v.DERPRelay) ||
 			disabled || v.rejected(p) || v.misrouted(p, now) ||
 			p.State == health.Failed || p.State == health.Backoff || p.State == health.Unavailable
 		return a, p.Tag, !bad

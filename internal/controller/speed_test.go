@@ -681,3 +681,44 @@ func TestSpeedPairLostDuringDownload(t *testing.T) {
 		t.Fatal("download still running without a pair")
 	}
 }
+
+// A's self-check failing while its last download is being booked: nothing
+// starts and nothing is swapped.
+func TestSpeedBookingLosesSelectedSelfcheck(t *testing.T) {
+	var bookings atomic.Int64
+	s := startSpeed(t, opts{cfg: func(c *config.Config) { c.Speed.Confirm = 1 }}, func(s *speedEnv) {
+		s.l.speed.ledger.booked = func() {
+			if bookings.Add(1) != 3 {
+				return
+			}
+			s.xr.mu.Lock()
+			s.xr.routeErrs = map[string]error{"proxy-welcome": errors.New("TestRoute failed")}
+			s.xr.mu.Unlock()
+			<-s.l.Submit(Request{Op: OpSelfcheck})
+		}
+	})
+	s.runGated(3 * time.Minute)
+	if n := bookings.Load(); n != 3 {
+		t.Fatalf("bookings %d, want 3", n)
+	}
+	if got := s.paths(); got != "proxy-welcome ts-nano" || s.swapped() {
+		t.Fatalf("downloads %q, swapped %v", got, s.swapped())
+	}
+}
+
+// A full probe pool leaves the one speed slot free, and there is only one.
+func TestSpeedSlotIsItsOwn(t *testing.T) {
+	p := newPool(3, 1, 1, 1)
+	for c := clsTCP; c < clsSpeed; c++ {
+		for p.canStart(c) {
+			p.running[c]++
+		}
+	}
+	if !p.canStart(clsSpeed) {
+		t.Fatal("no slot for a download with the pool full")
+	}
+	p.running[clsSpeed]++
+	if p.canStart(clsSpeed) || p.canStart(clsTCP) {
+		t.Fatal("a download adds shared capacity")
+	}
+}
