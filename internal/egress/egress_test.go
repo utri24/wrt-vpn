@@ -3,6 +3,7 @@ package egress
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -535,6 +536,26 @@ func TestWANUnboundDevice(t *testing.T) {
 	for _, c := range r.calls {
 		if args := strings.Join(c.args, " "); strings.Contains(args, "--interface") || !strings.Contains(args, "--ipv4") {
 			t.Fatalf("args %q", args)
+		}
+	}
+}
+
+// A proxy in the environment must not carry a WAN check: every curl run says
+// so, bound to a device or not.
+func TestWANIgnoresProxyEnvironment(t *testing.T) {
+	for _, dev := range []string{DefaultWANDev, ""} {
+		r := &fakeRun{resp: map[string]resp{"curl": {code: 28}}}
+		w := NewWAN(r, clock.NewFake(time.Unix(1_800_000_000, 0)), dev)
+		_ = w.Alive(context.Background(), "http://example.com/")
+		_ = w.Ensure(context.Background())
+		if len(r.calls) != 3 { // two liveness targets and the address fetch
+			t.Fatalf("dev %q: %d calls", dev, len(r.calls))
+		}
+		for _, c := range r.calls {
+			i := slices.Index(c.args, "--noproxy")
+			if i < 0 || i+1 >= len(c.args) || c.args[i+1] != "*" {
+				t.Errorf("dev %q: args %q", dev, c.args)
+			}
 		}
 	}
 }

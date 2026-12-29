@@ -55,8 +55,12 @@ func (t *Tunnel) Check(ctx context.Context) (Status, error) {
 
 // Ensure implements Writer: it installs the guard and the rules again and, if
 // the interface is up, its route. It does not touch the peer, the port or the
-// link state.
+// link state. With a foreign device under the name it changes nothing: the
+// guard's input chain and the route would act on that device.
 func (t *Tunnel) Ensure(ctx context.Context) error {
+	if err := t.ours(); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, EnsureBudget)
 	defer cancel()
 	if err := t.ensureGuardAndRules(ctx); err != nil {
@@ -77,7 +81,8 @@ func (t *Tunnel) Ensure(ctx context.Context) error {
 
 // Open implements Writer: it makes a new flow from a new source port, with
 // the opener sent before the peer exists. An error before the link is taken
-// down leaves the link as it was; any later error leaves it down.
+// down leaves the link as it was; any later error leaves it down. A foreign
+// device under the name is never written.
 func (t *Tunnel) Open(ctx context.Context, reason string) (Flow, error) {
 	ctx, cancel := context.WithTimeout(ctx, OpenBudget-cleanupBudget)
 	defer cancel()
@@ -87,6 +92,9 @@ func (t *Tunnel) Open(ctx context.Context, reason string) (Flow, error) {
 		return Flow{}, err
 	}
 	dst := netip.AddrPortFrom(addr, uint16(t.cfg.EndpointPort))
+	if err := t.ours(); err != nil {
+		return Flow{}, err
+	}
 	// 2. Guard, then rules.
 	if err := t.ensureGuardAndRules(ctx); err != nil {
 		return Flow{}, err
@@ -113,6 +121,11 @@ func (t *Tunnel) Open(ctx context.Context, reason string) (Flow, error) {
 func (t *Tunnel) takeDown() error {
 	ctx, cancel := context.WithTimeout(context.Background(), cleanupBudget)
 	defer cancel()
+	if err := t.ours(); errors.Is(err, ErrForeignDevice) {
+		return nil // our link is gone; this one is not ours to take down
+	} else if err != nil {
+		return errors.Join(ErrLinkNotDown, err)
+	}
 	// Whether it worked is read back, not taken from the exit status.
 	_, derr := t.output(ctx, "link down", "ip", "link", "set", "dev", t.cfg.Interface, "down")
 	exists, up, err := t.linkState(ctx)

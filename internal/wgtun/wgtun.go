@@ -55,6 +55,9 @@ var (
 	ErrAddressFile = errors.New("wgtun: no usable hub address in the address file")
 	// ErrLinkNotDown: a failed Open could not make sure the link is down.
 	ErrLinkNotDown = errors.New("wgtun: link could not be taken down")
+	// ErrForeignDevice: the configured name belongs to a device that is not
+	// WireGuard. Nothing is changed for it.
+	ErrForeignDevice = errors.New("wgtun: the interface name belongs to a device that is not WireGuard")
 )
 
 // State is the verdict on one property of the tunnel.
@@ -87,7 +90,7 @@ func stateOf(ok bool) State {
 // Status is the result of one Check.
 type Status struct {
 	Tools      State // Missing: ip, wg, nft or the kernel module is absent
-	Link       State // the interface exists
+	Link       State // the WireGuard interface exists
 	Up         State
 	ListenPort int   // 0: none or unknown
 	Peer       State // the configured key is the only peer
@@ -215,6 +218,29 @@ func (o *Observer) hubAddress() (netip.Addr, error) {
 	return a, nil
 }
 
+// foreign reports that the configured name belongs to a device that is not
+// WireGuard. The kernel sets DEVTYPE=wireguard in the uevent file of its
+// own devices; unlike `ip -d`, sysfs is there with any ip command.
+func (o *Observer) foreign() (bool, error) {
+	b, err := os.ReadFile(o.path("sys/class/net/" + o.cfg.Interface + "/uevent"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil // no device
+	}
+	if err != nil {
+		return false, fmt.Errorf("wgtun: device type: %w", err)
+	}
+	return !slices.Contains(strings.Split(string(b), "\n"), "DEVTYPE=wireguard"), nil
+}
+
+// ours fails when the device under the configured name must not be written.
+func (o *Observer) ours() error {
+	other, err := o.foreign()
+	if err == nil && other {
+		err = ErrForeignDevice
+	}
+	return err
+}
+
 // linkState reports whether the interface exists and is up.
 func (o *Observer) linkState(ctx context.Context) (exists, up bool, err error) {
 	out, err := o.output(ctx, "link show", "ip", "link", "show")
@@ -307,6 +333,11 @@ func (o *Observer) Check(ctx context.Context) (Status, error) {
 	}
 
 	exists, up, err := o.linkState(ctx)
+	if exists {
+		// Another kind of device under the name is not our interface.
+		other, ferr := o.foreign()
+		exists, err = !other, errors.Join(err, ferr)
+	}
 	switch {
 	case !note(err):
 	case !exists:

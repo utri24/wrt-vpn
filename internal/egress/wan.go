@@ -157,7 +157,8 @@ const (
 
 // curlArgs prefixes args with the device binding, if there is a device.
 func (w *WAN) curlArgs(args ...string) []string {
-	out := []string{"-sS"}
+	// --noproxy: a proxy from the environment would answer for the WAN.
+	out := []string{"-sS", "--noproxy", "*"}
 	if w.dev != "" {
 		out = append(out, "--interface", w.dev)
 	} else {

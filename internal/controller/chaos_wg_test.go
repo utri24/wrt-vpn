@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/utri24/wrt-vpn/internal/controller/planner"
 	"github.com/utri24/wrt-vpn/internal/state"
 	"github.com/utri24/wrt-vpn/internal/wgtun/wgfake"
 )
@@ -27,10 +28,10 @@ var (
 type chaosWG struct {
 	*wgEnv
 	evSeq uint64
-	// W4: the previous open and the opens the back-off counts since it
-	// started over.
-	lastOpen time.Time
-	counted  int
+	// W4: the previous open, the opens the back-off counts since it started
+	// over, and the last sample that does not prove a failure (see sampleWG).
+	lastOpen, unproven time.Time
+	counted            int
 	// W5: since when the path is not ready, and since when nothing but the
 	// tunnel is at fault.
 	notReady, calm time.Time
@@ -44,6 +45,19 @@ func (c *chaos) startWG(o opts) {
 	c.wg = &chaosWG{wgEnv: w}
 	startLoop(c.t, w.env)
 	c.e = w.env
+	w.after = c.sampleWG
+}
+
+// sampleWG runs after every second of fake time: the steps of a run are too
+// coarse for the bounds of W4 and W5.
+func (c *chaos) sampleWG() {
+	w := c.wg
+	// A working flow needs no failure to be known, and without a command the
+	// controller may be unable to see one.
+	if w.flowWorks() || w.k.MissingTool != "" {
+		w.unproven = c.e.clk.Now()
+	}
+	c.checkW5(c.e.status())
 }
 
 func (c *chaos) advance(d time.Duration) {
@@ -144,16 +158,11 @@ func tunnelFault(name string) bool {
 	return false
 }
 
-// w5After is how long the tunnel must be unready, with no other fault, before
-// W5 requires the traffic to be elsewhere: far longer than the 15 s grace.
-const w5After = 60 * time.Second
-
 func (c *chaos) checkWG(snap *state.Snapshot) {
 	w := c.wg
 	if w == nil {
 		return
 	}
-	now := c.e.clk.Now()
 	// W1 and W2, as the model saw the packets.
 	for _, v := range w.k.Violations() {
 		c.fail(v[:2], "%s", v)
@@ -186,6 +195,31 @@ func (c *chaos) checkWG(snap *state.Snapshot) {
 			c.fail("W4", "opener sent at %s while the WAN check fails", o.at.Format("15:04:05"))
 		}
 	}
+	c.checkW4()
+	c.checkW5(snap)
+}
+
+// w4Delays is the back-off the contract names: the pause after the n-th open
+// since it started over (the last one for every later open).
+var w4Delays = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
+
+func w4Delay(opens int) time.Duration {
+	if opens <= 0 {
+		return 0
+	}
+	return w4Delays[min(opens, len(w4Delays))-1]
+}
+
+// w4Detect is how long a broken flow may go unnoticed: the handshake limit
+// plus two reconcile periods.
+const w4Detect = planner.WGStaleAfter + 2*chaosReconcile
+
+// checkW4 reads the opens from the event ring. The back-off starts over on an
+// outside change, or after ten minutes without a failure. A flow that stayed
+// broken from early after an open was known broken within w4Detect, so it
+// cannot have had those ten minutes, however long the gap to the next open.
+func (c *chaos) checkW4() {
+	w := c.wg
 	evs, _, _ := c.e.ring.Since("inst", w.evSeq)
 	for _, ev := range evs {
 		w.evSeq = ev.Seq
@@ -194,18 +228,31 @@ func (c *chaos) checkWG(snap *state.Snapshot) {
 		}
 		change := strings.Contains(ev.Detail, "reason=address-change") || strings.Contains(ev.Detail, "reason=wan-change")
 		gap := ev.At.Sub(w.lastOpen)
-		if change || gap >= 10*time.Minute {
+		quiet := gap >= planner.WGQuietReset && w.unproven.Sub(w.lastOpen) >= planner.WGQuietReset-w4Detect
+		if change || quiet {
 			w.counted = 0
-		} else if w.counted > 0 {
-			delays := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute}
-			if min := delays[minInt(w.counted, len(delays))-1]; gap < min {
-				c.fail("W4", "open %d since the back-off started came after %v, want %v (%s)", w.counted+1, gap, min, ev.Detail)
-			}
+		} else if least := w4Delay(w.counted); gap < least {
+			c.fail("W4", "open %d since the back-off started came after %v, want %v (%s)", w.counted+1, gap, least, ev.Detail)
 		}
 		w.counted++
 		w.lastOpen = ev.At
 	}
-	// W5: an unusable tunnel takes only its own path out.
+}
+
+// w5Bound is how long wg may keep traffic after its tunnel stopped being
+// ready: the confirmation is due ConfirmDelay after the first failure, a repair
+// may delay it by WGGrace, plus w5Step, the granularity of the harness, which samples once per second of
+// fake time.
+const (
+	w5Step  = time.Second
+	w5Bound = planner.ConfirmDelay + planner.WGGrace + w5Step
+)
+
+// checkW5: an unusable tunnel takes only its own path out. It applies once no
+// other fault has been active for as long, so that the other paths can pass.
+func (c *chaos) checkW5(snap *state.Snapshot) {
+	w := c.wg
+	now := c.e.clk.Now()
 	calm := true
 	for _, f := range c.faults {
 		calm = calm && tunnelFault(f.name)
@@ -226,7 +273,7 @@ func (c *chaos) checkWG(snap *state.Snapshot) {
 	case w.notReady.IsZero():
 		w.notReady = now
 	}
-	if !w.notReady.IsZero() && !w.calm.IsZero() && now.Sub(w.notReady) >= w5After && now.Sub(w.calm) >= w5After {
+	if !w.notReady.IsZero() && !w.calm.IsZero() && now.Sub(w.notReady) >= w5Bound && now.Sub(w.calm) >= w5Bound {
 		for _, net := range []string{"tcp", "udp"} {
 			if real := x.get(chaosBal + net); snap.Selections.Net(net).Selected == "wg" || real == "wg" {
 				c.fail("W5", "%s still on wg (selected %q, real %q) with the tunnel %s for %v", net, snap.Selections.Net(net).Selected, real, snap.WG.State, now.Sub(w.notReady))
@@ -235,28 +282,35 @@ func (c *chaos) checkWG(snap *state.Snapshot) {
 	}
 }
 
-func minInt(a, b int) int {
-	if a < b {
-		return a
+// w6Bound is the deadline of W6 from the state at the heal: the time to the
+// next data probe (the active cadence of a selected path, else the handshake
+// limit), one back-off step and 90 s.
+func (c *chaos) w6Bound(snap *state.Snapshot) time.Duration {
+	probe := planner.WGStaleAfter
+	if snap.Selections.TCP.Selected == "wg" {
+		probe = min(probe, c.e.l.cfg.Intervals.Active.D())
 	}
-	return b
+	level := 0
+	if snap.WG != nil {
+		level = snap.WG.Level
+	}
+	return probe + w4Delay(level) + 90*time.Second
 }
 
-// w6Bound is the recovery cadence of the path, one back-off step and 90 s.
-const w6Bound = 600*time.Second + 900*time.Second + 90*time.Second
-
-// checkW6: with every fault healed the tunnel gets a working flow by itself.
-func (c *chaos) checkW6(healed time.Time) {
+// checkW6: with every fault healed the tunnel gets a working flow by itself,
+// within bound (w6Bound at the heal).
+func (c *chaos) checkW6(healed time.Time, bound time.Duration) {
 	w := c.wg
 	if w == nil {
 		return
 	}
 	for !w.flowWorks() {
-		if c.e.clk.Now().Sub(healed) > w6Bound {
-			c.fail("W6", "no working flow %v after the faults stopped: %+v", w6Bound, c.e.status().WG)
+		left := bound - c.e.clk.Now().Sub(healed)
+		if left <= 0 {
+			c.fail("W6", "no working flow %v after the faults stopped: %+v", bound, c.e.status().WG)
 			return
 		}
-		c.advance(chaosReconcile)
+		c.advance(min(chaosReconcile, left))
 		c.checkAll(c.e.status())
 	}
 }
@@ -315,19 +369,45 @@ func TestChaosWGChecksCanFail(t *testing.T) {
 			check(c)
 		}},
 		"unready tunnel keeps traffic": {"W5", func(c *chaos) {
-			snap := c.e.status()
-			bad := *snap
+			bad := *c.e.status()
 			bad.WG = &state.WG{State: "incomplete"}
 			c.checkAll(&bad)
-			c.advance(w5After)
+			c.e.advance(w5Bound - w5Step)
+			c.checkAll(&bad)
+			if c.res.fails["W5"] != nil {
+				c.t.Fatal("W5 fired inside the bound")
+			}
+			c.e.advance(w5Step)
 			c.checkAll(&bad)
 		}},
 		"no flow comes back": {"W6", func(c *chaos) {
 			c.wg.set(func() { c.wg.freezeNew = true })
 			c.wg.freeze()
-			c.checkW6(c.e.clk.Now())
+			c.checkW6(c.e.clk.Now(), c.w6Bound(c.e.status()))
 		}},
 	}
+	// Each tier: an open one second early is caught. After the last tier a gap
+	// past ten minutes does not start over while the flow stays broken.
+	early := func(opens int, gap time.Duration) func(c *chaos) {
+		return func(c *chaos) {
+			now := c.e.clk.Now()
+			c.wg.counted, c.wg.lastOpen, c.wg.unproven = opens, now, now
+			if gap >= planner.WGQuietReset {
+				c.wg.unproven = time.Time{}
+			}
+			c.e.ring.Add(state.Event{Kind: state.KindInfo, Path: "wg", Reason: "wg-open", Detail: "reason=broken", At: now.Add(gap)})
+			c.checkW4()
+		}
+	}
+	for n, d := range w4Delays {
+		name := fmt.Sprintf("open before back-off tier %v", d)
+		tc := cases["opens without back-off"]
+		tc.do = early(n+1, d-time.Second)
+		cases[name] = tc
+	}
+	reset := cases["opens without back-off"]
+	reset.do = early(len(w4Delays), planner.WGQuietReset)
+	cases["broken flow does not reset the back-off"] = reset
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			c := setup(t)
@@ -339,5 +419,56 @@ func TestChaosWGChecksCanFail(t *testing.T) {
 			c.e.xr.violation = nil
 			c.e.xr.mu.Unlock()
 		})
+	}
+}
+
+// The controller keeps every tier of the back-off, the 900 s one included,
+// while no flow works.
+func TestChaosWGBackoffTiers(t *testing.T) {
+	c := &chaos{
+		t: t, rng: rand.New(rand.NewSource(1)), seed: 1, hostGen: 1,
+		res:  &chaosResult{fails: map[string]*chaosFail{}},
+		evTo: map[string]string{}, lineTo: map[string]string{},
+	}
+	c.startWG(opts{})
+	c.advance(120 * time.Second)
+	c.wg.set(func() { c.wg.freezeNew = true })
+	c.wg.freeze()
+	for range 60 {
+		c.advance(time.Minute)
+		c.checkAll(c.e.status())
+	}
+	for _, id := range []string{"W1", "W2", "W3", "W4", "W5"} {
+		if f := c.res.fails[id]; f != nil {
+			t.Error(f)
+		}
+	}
+	if level := c.e.status().WG.Level; c.wg.counted < len(w4Delays)+2 || level != len(w4Delays) {
+		t.Fatalf("opens %d, level %d: the last tier was not exercised", c.wg.counted, level)
+	}
+	c.e.xr.mu.Lock()
+	c.e.xr.violation = nil
+	c.e.xr.mu.Unlock()
+}
+
+// The deadline of W6 follows the back-off step and the probe cadence.
+func TestChaosWGRecoveryBound(t *testing.T) {
+	w := newWGEnv(t, opts{}, nil)
+	startLoop(t, w.env)
+	c := &chaos{t: t, e: w.env}
+	for _, tc := range []struct {
+		selected string
+		level    int
+		want     time.Duration
+	}{
+		{"proxy-welcome", 0, 290 * time.Second},
+		{"proxy-welcome", 5, 1190 * time.Second},
+		{"wg", 2, 210 * time.Second},
+	} {
+		s := &state.Snapshot{WG: &state.WG{Level: tc.level}}
+		s.Selections.TCP.Selected = tc.selected
+		if got := c.w6Bound(s); got != tc.want {
+			t.Errorf("%+v: %v", tc, got)
+		}
 	}
 }

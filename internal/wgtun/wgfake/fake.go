@@ -56,6 +56,9 @@ type Peer struct {
 
 // Link is a network interface of the model.
 type Link struct {
+	// Type is the DEVTYPE of /sys/class/net/<name>/uevent; "" is a device
+	// without one (a plain Ethernet card). `ip link add` makes "wireguard".
+	Type  string
 	Up    bool
 	MTU   int
 	Addrs []string
@@ -134,6 +137,42 @@ func New(root string, clk clock.Clock) (*Kernel, error) {
 		return nil, err
 	}
 	return k, k.writeSockets()
+}
+
+// AddDevice puts a device that wgtun did not create into the model.
+func (k *Kernel) AddDevice(name string, l *Link) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if l.Peers == nil {
+		l.Peers = map[string]*Peer{}
+	}
+	k.Links[name] = l
+	if err := os.MkdirAll(filepath.Join(k.root, "proc/sys/net/ipv4/conf", name), 0o755); err != nil {
+		return err
+	}
+	return k.writeDevices()
+}
+
+// writeDevices renders /sys/class/net.
+func (k *Kernel) writeDevices() error {
+	base := filepath.Join(k.root, "sys/class/net")
+	if err := os.RemoveAll(base); err != nil {
+		return err
+	}
+	for name, l := range k.Links {
+		dir := filepath.Join(base, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		b := "INTERFACE=" + name + "\n"
+		if l.Type != "" {
+			b = "DEVTYPE=" + l.Type + "\n" + b
+		}
+		if err := os.WriteFile(filepath.Join(dir, "uevent"), []byte(b), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Root is the directory to pass as wgtun.Options.Root.
@@ -330,7 +369,7 @@ func (k *Kernel) step(line string, apply func() (string, error)) (out, errOut st
 	var aerr error
 	if !fail || k.failure.Applied {
 		out, aerr = apply()
-		if werr := k.writeSockets(); werr != nil {
+		if werr := errors.Join(k.writeSockets(), k.writeDevices()); werr != nil {
 			return "", "", -1, werr
 		}
 	}
@@ -425,6 +464,14 @@ func (k *Kernel) link(name string) (*Link, error) {
 	return nil, fmt.Errorf("Device %q does not exist.", name)
 }
 
+func (k *Kernel) wgLink(name string) (*Link, error) {
+	l, err := k.link(name)
+	if err == nil && l.Type != "wireguard" {
+		return nil, errors.New("Unable to access interface: Operation not supported")
+	}
+	return l, err
+}
+
 func (k *Kernel) ip(args []string) (string, error) {
 	v6 := len(args) > 0 && args[0] == "-6"
 	if v6 {
@@ -454,7 +501,7 @@ func (k *Kernel) ip(args []string) (string, error) {
 		if k.Links[v[0]] != nil {
 			return "", errors.New("RTNETLINK answers: File exists")
 		}
-		k.Links[v[0]] = &Link{MTU: 1420, Peers: map[string]*Peer{}}
+		k.Links[v[0]] = &Link{Type: "wireguard", MTU: 1420, Peers: map[string]*Peer{}}
 		return "", os.MkdirAll(filepath.Join(k.root, "proc/sys/net/ipv4/conf", v[0]), 0o755)
 	}
 	if v, ok := is("link set dev * mtu *"); ok {
@@ -585,13 +632,15 @@ func (k *Kernel) ip(args []string) (string, error) {
 func (k *Kernel) wg(args []string) (string, error) {
 	if _, ok := match(args, "show interfaces"); ok {
 		var names []string
-		for n := range k.Links {
-			names = append(names, n)
+		for n, l := range k.Links {
+			if l.Type == "wireguard" {
+				names = append(names, n)
+			}
 		}
 		return strings.Join(names, " ") + "\n", nil
 	}
 	if v, ok := match(args, "show * *"); ok {
-		l, err := k.link(v[0])
+		l, err := k.wgLink(v[0])
 		if err != nil {
 			return "", err
 		}
@@ -624,7 +673,7 @@ func (k *Kernel) wg(args []string) (string, error) {
 		return out.String(), nil
 	}
 	if v, ok := match(args, "set * listen-port * private-key *"); ok {
-		l, err := k.link(v[0])
+		l, err := k.wgLink(v[0])
 		if err != nil {
 			return "", err
 		}
@@ -637,7 +686,7 @@ func (k *Kernel) wg(args []string) (string, error) {
 		return "", nil
 	}
 	if v, ok := match(args, "set * peer * remove"); ok {
-		l, err := k.link(v[0])
+		l, err := k.wgLink(v[0])
 		if err != nil {
 			return "", err
 		}
@@ -645,7 +694,7 @@ func (k *Kernel) wg(args []string) (string, error) {
 		return "", nil
 	}
 	if v, ok := match(args, "set * peer * endpoint * allowed-ips 0.0.0.0/0 persistent-keepalive *"); ok {
-		l, err := k.link(v[0])
+		l, err := k.wgLink(v[0])
 		if err != nil {
 			return "", err
 		}
@@ -749,6 +798,7 @@ func (k *Kernel) DeleteLinks() {
 		}
 	}
 	_ = k.writeSockets()
+	_ = k.writeDevices()
 }
 
 // DropRoutes removes every route but the main table's.

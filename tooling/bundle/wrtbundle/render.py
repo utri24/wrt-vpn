@@ -424,6 +424,8 @@ def xray_config(spec, sec, welcome_address):
     ctl = [t for t in ("proxy-welcome", "utri-ssh") if t in order]
     if not udp:
         raise BundleError("paths.order: at least one path with UDP is required")
+    if "wg" in order and udp == ["ts-exit"]:
+        raise BundleError("wg: needs another path with UDP besides ts-exit")
     if not ctl:
         raise BundleError("paths.order: proxy-welcome or utri-ssh is required for the control balancer")
     cfg["routing"]["balancers"] = [
