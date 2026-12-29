@@ -81,9 +81,10 @@ func TestOpenCommandOrder(t *testing.T) {
 		wgtun.Direct: append([]string{set + " endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 25"}, up...),
 		wgtun.Carried: append(append([]string{set + " endpoint 127.0.0.1:19300 persistent-keepalive 25"}, up...),
 			"wg show wgvpn latest-handshakes",
-			set+" endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 0",
+			set+" endpoint 192.0.2.1:51820 persistent-keepalive 0",
 			set+" endpoint 192.0.2.1:51820 persistent-keepalive 25",
-			"wg show wgvpn endpoints"),
+			"wg show wgvpn endpoints",
+			set+" endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0"), // user data last
 	} {
 		e := newEnv(t)
 		got := e.calls(t, func() (wgtun.Flow, error) { return e.tun.Open(ctx, "test", m) })
@@ -116,7 +117,7 @@ func TestCarriedOpen(t *testing.T) {
 	e.clean(t)
 }
 
-// Nothing routed into the tunnel leaves before the move, even with the ip
+// Nothing routed into the tunnel leaves before the move is confirmed, even with the ip
 // rules gone and an interface prefix that makes a connected route.
 func TestCarriedNoDataBeforeMove(t *testing.T) {
 	e := newEnv(t)
@@ -133,12 +134,17 @@ func TestCarriedNoDataBeforeMove(t *testing.T) {
 		if dst, ok := e.k.TunnelDst(e.cfg.Interface); ok {
 			t.Fatalf("routed packets go to %v before the move", dst)
 		}
-		if p := e.link().Peers[wgfake.PeerKey]; p.AllowedIPs != "" || p.Endpoint != carrier {
+		// The last wait is after the move: the hub endpoint, still no data.
+		at := carrier
+		if waits > 4 {
+			at = hubEndpoint
+		}
+		if p := e.link().Peers[wgfake.PeerKey]; p.AllowedIPs != "" || p.Endpoint != at {
 			t.Fatalf("peer %+v", p)
 		}
 		e.noLeak(t)
 	}
-	if _, err := e.openCarried(ctx); err != nil || waits != 4 {
+	if _, err := e.openCarried(ctx); err != nil || waits != 5 {
 		t.Fatalf("%v, %d waits", err, waits)
 	}
 	e.clean(t)
@@ -215,14 +221,15 @@ func TestCarriedLateReply(t *testing.T) {
 	e := newEnv(t)
 	e.k.LateReplies = 1
 	got := e.calls(t, func() (wgtun.Flow, error) { return e.openCarried(ctx) })
-	// Both commands of the move once more, then the endpoint again.
+	// Both commands of the move once more, then the endpoint again, then user data.
 	const set = "wg set wgvpn peer " + wgfake.PeerKey
 	move := []string{
-		set + " endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 0",
+		set + " endpoint 192.0.2.1:51820 persistent-keepalive 0",
 		set + " endpoint 192.0.2.1:51820 persistent-keepalive 25",
 		"wg show wgvpn endpoints",
 	}
-	if want := append(slices.Clone(move), move...); !slices.Equal(got[len(got)-6:], want) {
+	want := append(append(slices.Clone(move), move...), set+" endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0")
+	if !slices.Equal(got[len(got)-7:], want) {
 		t.Fatalf("commands:\n%s", strings.Join(got, "\n"))
 	}
 	if s := e.check(t); !s.Complete() {
@@ -275,7 +282,7 @@ func TestCarriedNotMoved(t *testing.T) {
 			}
 			moves := 0
 			for _, c := range e.k.Calls {
-				if strings.Contains(c, "allowed-ips 0.0.0.0/0") {
+				if strings.Contains(c, "persistent-keepalive 0") {
 					moves++
 				}
 			}

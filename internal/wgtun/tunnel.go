@@ -238,17 +238,18 @@ func (t *Tunnel) move(ctx context.Context, dst netip.AddrPort) error {
 	if addr != dst.Addr() {
 		return errors.New("wgtun: hub address changed during the open")
 	}
+	set := func(op string, args ...string) error {
+		_, err := t.output(ctx, op, "wg", append([]string{"set", dev, "peer", key, "endpoint", dst.String()}, args...)...)
+		return err
+	}
 	for try := 1; ; try++ {
-		// The kernel applies the endpoint before the allowed IPs. A keepalive
-		// changed from 0 is sent at once, so the hub learns the new address;
-		// until then it answers through the carrier, and the endpoint follows.
-		if _, err := t.output(ctx, "wg set move", "wg", "set", dev, "peer", key,
-			"endpoint", dst.String(), "allowed-ips", "0.0.0.0/0", "persistent-keepalive", "0"); err != nil {
+		// A keepalive changed from 0 is sent at once, so the hub learns the new
+		// address; until then it answers through the carrier, and the endpoint
+		// follows. The kernel applies the endpoint of a command first.
+		if err := set("wg set move", "persistent-keepalive", "0"); err != nil {
 			return err
 		}
-		// Names the endpoint again: a reply in between may have moved it.
-		if _, err := t.output(ctx, "wg set keepalive", "wg", "set", dev, "peer", key,
-			"endpoint", dst.String(), "persistent-keepalive", keepalive); err != nil {
+		if err := set("wg set keepalive", "persistent-keepalive", keepalive); err != nil {
 			return err
 		}
 		// 12. The endpoint must still be off the loopback a little later.
@@ -260,12 +261,14 @@ func (t *Tunnel) move(ctx context.Context, dst netip.AddrPort) error {
 			return err
 		}
 		if a, err := netip.ParseAddrPort(ep); err != nil || !a.Addr().IsLoopback() {
-			return nil
+			break
 		}
 		if try == 2 {
 			return ErrNotMoved
 		}
 	}
+	// 13. Only now may routed packets enter the tunnel.
+	return set("wg set allowed-ips", "allowed-ips", "0.0.0.0/0")
 }
 
 // sleep waits on the injected clock.

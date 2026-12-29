@@ -36,18 +36,17 @@ steps of [wg-path](wg-path.md), the opener to the hub included, with these diffe
   the kernel refuses to send any routed packet to it.
 - step 10: poll `latest-handshakes` every 250 ms, at most 7 s; else `ErrNoHandshake`.
 - step 11: read the address file again; if it differs from step 1, fail. Then `wg set` gives the
-  peer the hub endpoint, allowed IPs `0.0.0.0/0` and keepalive 0, and a second `wg set` the hub
-  endpoint again and keepalive 25 (a reply between the two may have moved the endpoint); keys and
-  source port stay. The kernel applies the endpoint before the allowed IPs. It sends
-  a keepalive at once when the interval changes from 0 on a running interface, so the hub learns
-  the new address without waiting for user traffic.
+  peer the hub endpoint and keepalive 0, and a second `wg set` the hub endpoint again and
+  keepalive 25; keys and source port stay. The kernel sends a keepalive at once when the interval
+  changes from 0 on a running interface, so the hub learns the new address without waiting for
+  user traffic. The second command names the endpoint because a reply may have moved it.
 - step 12: 500 ms later read the endpoint back. WireGuard follows the source of any valid packet,
   so a packet through the carrier may have moved it to loopback again: repeat both commands once,
   wait 500 ms and read again. Still loopback: `ErrNotMoved`, link down like any other failure.
-  A successful open never leaves the keepalive at 0: a failed second command fails the open. A
-  later move to loopback is found by `Check` (`EndpointMatch`) and reopened.
+- step 13: `wg set` allowed IPs `0.0.0.0/0`. User data enters the tunnel only now. A later move to
+  loopback is found by `Check` (`EndpointMatch`) and reopened.
 
-So before the move no user packet can go through the carrier, whatever happens to rules,
+So before step 13 no user packet can go through the carrier, whatever happens to rules,
 routes, the guard or the controller. A controller killed in between leaves a peer that carries nothing; `Check`
 reports `EndpointMatch` missing and the next open replaces it. `Ensure` and the guard do not
 change. Checked on a lab router's kernel: handshake completed, user packets refused with no

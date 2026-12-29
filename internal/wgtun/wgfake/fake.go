@@ -840,14 +840,13 @@ func (k *Kernel) setPeer(v []string, pattern string) error {
 	}
 	carrier := p.Endpoint
 	p.Endpoint = ep
-	allows := strings.Contains(pattern, "allowed-ips")
-	if allows {
+	if strings.Contains(pattern, "allowed-ips") {
 		p.AllowedIPs = "0.0.0.0/0"
 	}
 	if p.AllowedIPs != "" && ep.Addr().IsLoopback() {
 		k.violations = append(k.violations, "W7: routed packets can leave through the carrier")
 	}
-	if allows && carrier.Addr().IsLoopback() {
+	if carrier.Addr().IsLoopback() && !ep.Addr().IsLoopback() {
 		p.late = carrier
 	}
 	if strings.Contains(pattern, "keepalive") {

@@ -161,8 +161,15 @@ func (v *View) trigger(ns *NetView, p *health.Path, now time.Time) (RoundKind, b
 func (v *View) udpTimeoutN(tag string) int {
 	if t := v.TCP.path(tag); t != nil && v.TCP.Selected != tag && v.isWG(tag) {
 		latest, have := t.Ledger.Latest()
-		if t.State == health.Failed || t.State == health.Backoff ||
-			have && health.CountsAsDown(latest) && latest.Gen.Same(v.Gen) {
+		if have && latest.Gen.Same(v.Gen) { // newer than the state
+			if health.CountsAsDown(latest) {
+				return 1
+			}
+			if vd := classVerdict(latest.Net, latest.Class); vd == VerdictUp || vd == VerdictAlive {
+				return UDPTimeoutN
+			}
+		}
+		if t.State == health.Failed || t.State == health.Backoff {
 			return 1
 		}
 	}

@@ -497,6 +497,7 @@ func TestWGUDPTimeoutThreshold(t *testing.T) {
 		"newest is unknown":  {false, down(health.ClassUnknown), 1},
 		"newest is ok":       {false, down(health.ClassOK), UDPTimeoutN},
 		"newest is target":   {false, down(health.ClassTarget), UDPTimeoutN},
+		"failed, then alive": {false, func(h *hh) { h.tcp("wg", health.ClassTarget); h.v.TCP.path("wg").State = health.Failed }, UDPTimeoutN},
 		"no evidence":        {false, func(*hh) {}, UDPTimeoutN},
 		"old generation":     {false, func(h *hh) { h.tcp("wg", health.ClassPath); h.v.Gen.Xray = "101" }, UDPTimeoutN},
 		"tcp healthy on wg":  {true, down(health.ClassOK), UDPTimeoutN},
