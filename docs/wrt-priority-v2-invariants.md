@@ -75,6 +75,18 @@ They apply when the config has a `wg` section.
 | W4 | bounded-rotation | Flow opens caused by failures follow the back-off (30 s to 900 s), whatever the trigger. No open starts unless the last WAN check passed, made after the last uplink change the owner had seen. Known limit: the uplink can change between that check and the end of the open; the change then asks for the next open, which is checked again. |
 | W5 | wg-is-optional | A tunnel failure of any kind makes only the `wg` path ineligible. It never stops the controller and never blocks probes, syncs or switches of the other paths. The one exception: a repair in progress may delay the confirmation of `wg` itself by at most 15 s. |
 
+### Throughput check
+
+They apply when the config has a `speed` section ([plan](plans/speed-check.md)).
+
+| Id | Name | Contract |
+| --- | --- | --- |
+| S1 | speed-is-optional | Without the section nothing is measured and the order is unchanged. A download never changes a path's health or ledger. |
+| S2 | bounded-volume | The downloads started on one day never exceed the budget, also across restarts of the controller. The count lives in the state dir: where that is in RAM, a reboot starts it again. An unreadable or unwritable ledger starts nothing. |
+| S3 | wired-only | No download starts unless the wired uplink was known to be up at the check made right before it. |
+| S4 | proven-swap | TCP order changes only after `confirm` counting comparisons in a row under one key, and only in favour of the path that was measured faster. |
+| S5 | always-a-path | A swap only reorders two TCP paths of one tier. It never removes a path from failover, never touches UDP or ctl and never leads to fail-open. |
+
 ## Liveness invariants
 
 They hold once faults stop.

@@ -93,6 +93,21 @@ xray-ts step=N ok=B`. Shadow never restarts and never runs the check.
   from that ack), and a rewrite never acked ends the step after `ctl_restart_after + ctl_dwell`.
   `tailscale_bin` is deprecated and ignored (still accepted so deployed configs parse).
 
+## Throughput check (`speed` section)
+
+Off unless the config has a `speed` section; only `url` (https) is required. See the
+[plan](../../../docs/plans/speed-check.md) for the keys and their defaults. The check
+runs only while the wired uplink (`wan_interface`, default `wan`) is up and, where mwan3
+is installed, online.
+
+**mwan3 routers:** with a `speed` section there must be no mwan3 rule that sends the
+router's own traffic, or single destinations of the paths, to another uplink while the
+wired one is online. Otherwise the downloads could leave over a metered uplink.
+
+The day's volume is booked in `speed.budget` in the state dir before each download. The
+default state dir is under `/tmp`, so a reboot starts the count again. Shadow and active
+have separate state dirs and count separately.
+
 ## Path key `local_dns` (#84)
 
 Probe targets are host names. A path whose Xray outbound resolves destination names with the

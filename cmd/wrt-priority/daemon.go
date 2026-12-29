@@ -144,6 +144,10 @@ func buildDeps(cfg *config.Config, shadow bool, clk clock.Clock, rnd *rand.Rand,
 		Route:    egress.RouteChecker{Run: probe.ExecRunner{}},
 		Mem:      memSource(cfg.StateDir),
 	}
+	if cfg.Speed != nil {
+		deps.Speed = controller.ProbeAdapter{P: probe.NewProber(), Cfg: cfg}
+		deps.Uplink = egress.Uplink{Run: probe.ExecRunner{}}
+	}
 	wgo := wgtun.Options{Run: probe.ExecRunner{}, Clock: clk}
 	if cfg.WG != nil {
 		wgo.Config = *cfg.WG

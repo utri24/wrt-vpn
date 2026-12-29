@@ -125,6 +125,7 @@ func (l *Loop) snapshot(now time.Time) *state.Snapshot {
 	s.Outbound = state.Outbound{XrayGen: l.statsGen, Uplink: copyMap(l.outUp), Down: copyMap(l.outDn)}
 	s.Mem = l.memSnapshot()
 	s.WG = l.wgSnapshot()
+	s.Speed = l.speedSnapshot(now)
 	s.Process = state.Process{UptimeS: int64(now.Sub(l.started).Seconds()), RSSKB: l.selfRSSKB()}
 	return s
 }

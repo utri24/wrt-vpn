@@ -190,6 +190,8 @@ type fakeXray struct {
 	maxInflight  atomic.Int32        // high-water mark of inflight
 	gate         chan struct{}       // non-nil: BalancerInfo blocks until it is closed
 	gated        atomic.Int32        // BalancerInfo calls that reached the gate
+	// stats, when set, answers QueryStats (the speed tests' counters).
+	stats func() ([]xrayapi.Stat, error)
 }
 
 // waitGated waits (spinning) until a BalancerInfo call is parked at the gate.
@@ -269,6 +271,12 @@ func (x *fakeXray) SysStats(context.Context) (xrayapi.SysStats, error) {
 	return xrayapi.SysStats{}, nil
 }
 func (x *fakeXray) QueryStats(context.Context, string) ([]xrayapi.Stat, error) {
+	x.mu.Lock()
+	f := x.stats
+	x.mu.Unlock()
+	if f != nil {
+		return f()
+	}
 	return []xrayapi.Stat{{Name: "outbound>>>ts-nano>>>traffic>>>uplink", Value: 7}}, nil
 }
 
@@ -378,6 +386,7 @@ type fakeTS struct {
 	calls   int
 	discos  int
 	ctlDown bool
+	relayed bool  // the hub peer is relayed
 	ctlErr  error // ControlHealth only (e.g. tsapi.ErrNoVerdict)
 	// ControlHealthNow (the escalation's fresh check): an error, or a fixed
 	// connected value when nowSet, else the same reading as ControlHealth.
@@ -397,9 +406,13 @@ func (f *fakeTS) Status(context.Context) (tsapi.Status, error) {
 	if f.err != nil {
 		return tsapi.Status{}, f.err
 	}
-	return tsapi.Status{BackendState: "Running", Peers: map[string]*tsapi.PeerStatus{"k": {
+	p := &tsapi.PeerStatus{
 		TailscaleIPs: []string{"100.64.0.1"}, InNetworkMap: true, CurAddr: "1.2.3.4:5", LastHandshake: f.clk.Now(),
-	}}}, nil
+	}
+	if f.relayed {
+		p.CurAddr, p.Relay = "", "relay"
+	}
+	return tsapi.Status{BackendState: "Running", Peers: map[string]*tsapi.PeerStatus{"k": p}}, nil
 }
 
 func (f *fakeTS) DiscoPing(context.Context, string) error {

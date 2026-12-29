@@ -116,6 +116,16 @@ const TSExitTag = "ts-exit"
 // Mode selects shadow operation.
 type Mode struct{ Shadow bool }
 
+// SpeedFetcher runs one throughput download as the path's probe user.
+type SpeedFetcher interface {
+	Speed(ctx context.Context, path string) probe.SpeedResult
+}
+
+// UplinkState says whether the wired uplink is known to be up.
+type UplinkState interface {
+	Up(ctx context.Context, iface string) bool
+}
+
 // Deps are the loop's collaborators. Everything but XrayW (nil in shadow),
 // Pub, Ring, Log, Utri, ProbeDial and the ctl hooks is required.
 type Deps struct {
@@ -138,6 +148,10 @@ type Deps struct {
 	// WGWAN is the WAN check before a tunnel is opened: not bound to a device,
 	// so it goes where the tunnel's own packets go. Nil: not checked.
 	WGWAN func(ctx context.Context, url string) error
+	// Speed and Uplink serve the throughput check; it runs only with a speed
+	// section and both set. Read-only: shadow uses them too.
+	Speed  SpeedFetcher
+	Uplink UplinkState
 	// Route, when set, checks the ts-exit kernel route (nil: not checked).
 	Route RouteSource
 	Pub   *state.Publisher

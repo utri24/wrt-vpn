@@ -71,6 +71,16 @@ func (a ProbeAdapter) TCP(ctx context.Context, path string) probe.Result {
 	return a.P.TCP(ctx, a.spec(ctx, path))
 }
 
+// Speed implements SpeedFetcher: the same inbound and probe user as a probe.
+func (a ProbeAdapter) Speed(ctx context.Context, path string) probe.SpeedResult {
+	return a.P.Speed(ctx, probe.SpeedSpec{
+		ProxyAddr: a.Cfg.ProbeInbound.Addr,
+		User:      a.Cfg.ProbeInbound.UserPrefix + path,
+		Password:  a.Cfg.ProbeInbound.Password,
+		URL:       a.Cfg.Speed.URL, Bytes: a.Cfg.Speed.Bytes,
+	})
+}
+
 // UDP implements Prober.
 func (a ProbeAdapter) UDP(ctx context.Context, _ string, port int) probe.Result {
 	return a.P.UDP(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), a.budget())

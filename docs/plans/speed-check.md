@@ -79,7 +79,8 @@ running download is cancelled, its result ignored, and the streak ends.
 `TCP.Slow = {Tag: A, Below: B, Until}`. For TCP only, `View.Order` first applies the
 relayed-peer rule. Then, only if A stands directly above B in that order, the two are
 exchanged. In any other case the entry has no effect, so no third path ever moves and
-the relayed-peer tiers always win. UDP keeps its order. TCP moves to B through the
+the relayed-peer tiers always win. With a relayed peer a Tailnet path and another one
+are never exchanged, even where the relayed-peer rule left them adjacent. UDP keeps its order. TCP moves to B through the
 normal fail-back burst; B's recovery probe is due at once.
 
 At `Until` the entry is removed, A's recovery probe is due at once, and A returns

@@ -44,6 +44,7 @@ func (l *Loop) reconcile(now time.Time) {
 	l.syncLeases(now)
 	l.wanChangeTick()
 	l.wgTick(now)
+	l.speedSampleWAN()
 	l.restartTick(now)
 	l.ctlTick(now)
 }
