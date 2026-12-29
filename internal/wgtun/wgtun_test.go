@@ -22,8 +22,10 @@ import (
 type env struct {
 	k   *wgfake.Kernel
 	clk *clock.Fake
-	cfg config.WG
-	tun *wgtun.Tunnel
+	// waits is the tunnel's view of clk: its waits pass at once.
+	waits *autoClock
+	cfg   config.WG
+	tun   *wgtun.Tunnel
 }
 
 var ctx = context.Background()
@@ -40,18 +42,19 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{k: k, clk: clk, cfg: cfg}
+	cfg.CarrierPort = 19300
+	e := &env{k: k, clk: clk, waits: &autoClock{Fake: clk}, cfg: cfg}
 	e.tun = wgtun.NewTunnel(e.options(), k)
 	return e
 }
 
 func (e *env) options() wgtun.Options {
-	return wgtun.Options{Config: e.cfg, Run: e.k, Clock: e.clk, Root: e.k.Root()}
+	return wgtun.Options{Config: e.cfg, Run: e.k, Clock: e.waits, Root: e.k.Root()}
 }
 
 func (e *env) open(t *testing.T) wgtun.Flow {
 	t.Helper()
-	f, err := e.tun.Open(ctx, "test")
+	f, err := e.tun.Open(ctx, "test", wgtun.Direct)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -182,11 +185,11 @@ func TestPortSelection(t *testing.T) {
 	// A port picked by an Open that then failed counts as used.
 	failing := wgtun.NewTunnel(o, openerFunc(func(context.Context, int, netip.AddrPort) error { return wgfake.ErrInjected }))
 	n = 10 // offers 20005 first
-	if _, err := failing.Open(ctx, "test"); err == nil || e.link().Port != 20005 {
+	if _, err := failing.Open(ctx, "test", wgtun.Direct); err == nil || e.link().Port != 20005 {
 		t.Fatalf("%v, port %d", err, e.link().Port)
 	}
 	n = 10
-	if f, err := failing.Open(ctx, "test"); err == nil || e.link().Port != 20006 {
+	if f, err := failing.Open(ctx, "test", wgtun.Direct); err == nil || e.link().Port != 20006 {
 		t.Fatalf("%+v %v, port %d", f, err, e.link().Port)
 	}
 	e.clean(t)
@@ -201,7 +204,7 @@ func TestAdoptedPortNotReused(t *testing.T) {
 		o := e.options()
 		o.Rand = stutter(&n)
 		first := wgtun.NewTunnel(o, e.k)
-		f, err := first.Open(ctx, "start")
+		f, err := first.Open(ctx, "start", wgtun.Direct)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -213,7 +216,7 @@ func TestAdoptedPortNotReused(t *testing.T) {
 			}
 			delete(e.k.Links, e.cfg.Interface)
 		}
-		g, err := restarted.Open(ctx, "start")
+		g, err := restarted.Open(ctx, "start", wgtun.Direct)
 		if err != nil || g.Port == f.Port {
 			t.Fatalf("%s: %+v then %+v %v", via, f, g, err)
 		}
@@ -304,22 +307,26 @@ func faultRun(t *testing.T, op func(e *env) error, check func(t *testing.T, e *e
 
 func TestOpenFaults(t *testing.T) {
 	faultRun(t,
-		func(e *env) error { _, err := e.tun.Open(ctx, "test"); return err },
-		func(t *testing.T, e *env, at, down int, wasUp bool, err error) {
-			if down == 0 {
-				t.Fatal("no link down step")
-			}
-			if err == nil {
-				t.Fatalf("command %d failed and Open reported success", at)
-			}
-			up := e.link() != nil && e.link().Up
-			if at < down && up != wasUp {
-				t.Fatalf("link up %v, was %v, after an error before step 4", up, wasUp)
-			}
-			if at >= down && up {
-				t.Fatalf("link left up by an error at command %d (down is %d)", at, down)
-			}
-		})
+		func(e *env) error { _, err := e.tun.Open(ctx, "test", wgtun.Direct); return err },
+		openFaultCheck)
+}
+
+// openFaultCheck: an error before step 4 leaves the link as it was, a later one
+// leaves it down.
+func openFaultCheck(t *testing.T, e *env, at, down int, wasUp bool, err error) {
+	if down == 0 {
+		t.Fatal("no link down step")
+	}
+	if err == nil {
+		t.Fatalf("command %d failed and Open reported success", at)
+	}
+	up := e.link() != nil && e.link().Up
+	if at < down && up != wasUp {
+		t.Fatalf("link up %v, was %v, after an error before step 4", up, wasUp)
+	}
+	if at >= down && up {
+		t.Fatalf("link left up by an error at command %d (down is %d)", at, down)
+	}
 }
 
 func TestEnsureFaults(t *testing.T) {
@@ -389,7 +396,7 @@ func TestExpiredContextStillTakesTheLinkDown(t *testing.T) {
 		cancel()
 		return &net.OpError{Op: "write", Addr: net.UDPAddrFromAddrPort(netip.MustParseAddrPort("192.0.2.1:51820")), Err: context.Canceled}
 	}))
-	_, err := tun.Open(cctx, "test")
+	_, err := tun.Open(cctx, "test", wgtun.Direct)
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "192.0.2.1") {
 		t.Fatalf("err %v", err)
 	}
@@ -413,13 +420,13 @@ func TestLinkThatCannotBeTakenDownIsReported(t *testing.T) {
 	e.open(t)
 	o := e.options()
 	o.Run = stuckLink{e.k}
-	if _, err := wgtun.NewTunnel(o, e.k).Open(ctx, "test"); !errors.Is(err, wgtun.ErrLinkNotDown) {
+	if _, err := wgtun.NewTunnel(o, e.k).Open(ctx, "test", wgtun.Direct); !errors.Is(err, wgtun.ErrLinkNotDown) {
 		t.Fatalf("err %v", err)
 	}
 	// A failure with the link taken down does not claim so.
 	_, err := wgtun.NewTunnel(e.options(), openerFunc(func(context.Context, int, netip.AddrPort) error {
 		return wgfake.ErrInjected
-	})).Open(ctx, "test")
+	})).Open(ctx, "test", wgtun.Direct)
 	if !errors.Is(err, wgfake.ErrInjected) || errors.Is(err, wgtun.ErrLinkNotDown) || e.link().Up {
 		t.Fatalf("err %v", err)
 	}
@@ -453,7 +460,7 @@ func TestDeadlines(t *testing.T) {
 		return wgfake.ErrInjected
 	}))
 	for name, op := range map[string]func(){
-		"open":   func() { _, _ = tun.Open(ctx, "test") },
+		"open":   func() { _, _ = tun.Open(ctx, "test", wgtun.Direct) },
 		"ensure": func() { _ = tun.Ensure(ctx) },
 		"check":  func() { _, _ = tun.Check(ctx) },
 	} {
@@ -487,7 +494,7 @@ func TestBadAddressFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		n := len(e.k.Calls)
-		if _, err := e.tun.Open(ctx, "test"); !errors.Is(err, wgtun.ErrAddressFile) {
+		if _, err := e.tun.Open(ctx, "test", wgtun.Direct); !errors.Is(err, wgtun.ErrAddressFile) {
 			t.Fatalf("%q: %v", body, err)
 		}
 		if len(e.k.Calls) != n || !e.link().Up {
@@ -507,7 +514,7 @@ func TestUnavailable(t *testing.T) {
 		if !errors.Is(err, wgtun.ErrUnavailable) || s.Tools != wgtun.Missing || s.Complete() {
 			t.Fatalf("no %s: %+v %v", tool, s, err)
 		}
-		if _, err := e.tun.Open(ctx, "test"); !errors.Is(err, wgtun.ErrUnavailable) {
+		if _, err := e.tun.Open(ctx, "test", wgtun.Direct); !errors.Is(err, wgtun.ErrUnavailable) {
 			t.Fatalf("no %s: open %v", tool, err)
 		}
 	}
@@ -518,7 +525,7 @@ func TestUnavailable(t *testing.T) {
 	if s, err := e.tun.Check(ctx); !errors.Is(err, wgtun.ErrUnavailable) || s.Tools != wgtun.Missing {
 		t.Fatalf("no module: %+v %v", s, err)
 	}
-	if _, err := e.tun.Open(ctx, "test"); !errors.Is(err, wgtun.ErrUnavailable) {
+	if _, err := e.tun.Open(ctx, "test", wgtun.Direct); !errors.Is(err, wgtun.ErrUnavailable) {
 		t.Fatalf("no module: open %v", err)
 	}
 }
@@ -650,7 +657,7 @@ func TestForeignRuleIsKept(t *testing.T) {
 	foreign := wgfake.Rule{Pref: cfg.Pref, Mark: 0x100, Mask: 0x3f00, Table: "1"}
 	k.Rules4 = append(k.Rules4, foreign)
 	tun := wgtun.NewTunnel(wgtun.Options{Config: cfg, Run: k, Root: k.Root()}, k)
-	if _, err := tun.Open(t.Context(), "start"); err == nil {
+	if _, err := tun.Open(t.Context(), "start", wgtun.Direct); err == nil {
 		t.Fatal("open succeeded on a taken priority")
 	}
 	if !slices.Contains(k.Rules4, foreign) {

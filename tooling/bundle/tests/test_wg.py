@@ -146,6 +146,72 @@ class Rendering(support.Workdir):
             self.assertEqual(got, ["10 /usr/bin/wrt-priority2 wg-reopen"] * calls, (action, iface))
 
 
+CARRIER = 18443
+
+
+def carried(*edits):
+    return mutated(base(), ("wg.carrier_port", CARRIER), *edits)
+
+
+class Carrier(support.Workdir):
+    def files(self, spec):
+        return {k: v[0].decode() for k, v in self.build(spec).files.items()}
+
+    def test_only_these_members_change(self):
+        with_key, without = self.build(carried()).files, self.build(base()).files
+        self.assertEqual(set(with_key), set(without))
+        changed = {n for n in without if without[n] != with_key[n]}
+        self.assertEqual(changed, {"etc/xray/config.json", "etc/wrt-endpoint/template.json", "etc/wrt-priority.json"})
+
+    def test_controller_config(self):
+        cfg = json.loads(self.files(carried())["etc/wrt-priority.json"])
+        self.assertEqual(cfg["wg"]["carrier_port"], CARRIER)
+        self.assertNotIn("carrier_port", json.loads(self.files(base())["etc/wrt-priority.json"])["wg"])
+
+    def test_xray_and_template_after_push(self):
+        files = self.files(carried())
+        for text, address in ((files["etc/xray/config.json"], base()["hub"]["ipv4"]),
+                              (files["etc/wrt-endpoint/template.json"].replace("@WELCOME_IPV4@", "203.0.113.99"),
+                               "203.0.113.99")):
+            cfg = json.loads(text)
+            self.assertEqual([i for i in cfg["inbounds"] if i["tag"] == "wg-carrier-in"], [
+                {"tag": "wg-carrier-in", "listen": "127.0.0.1", "port": CARRIER, "protocol": "dokodemo-door",
+                 "settings": {"address": address, "port": 51820, "network": "udp"}}])
+            # first rule: nothing earlier can catch the traffic
+            self.assertEqual(cfg["routing"]["rules"][0],
+                             {"type": "field", "inboundTag": ["wg-carrier-in"], "outboundTag": "proxy-welcome"})
+        self.assertIn('"address": "@WELCOME_IPV4@",\n        "port": 51820', files["etc/wrt-endpoint/template.json"])
+
+    def test_path_order(self):
+        rest = [p["tag"] for p in json.loads(self.files(mutated(base(), ("wg", DELETE)))["etc/wrt-priority.json"])["paths"]]
+        above = rest.index("proxy-welcome") + 1  # the last position still above proxy-welcome
+        check_semantics(carried(("wg.position", above)))
+        with self.assertRaisesRegex(BundleError, "wg.carrier_port: needs proxy-welcome"):
+            check_semantics(carried(("wg.position", above + 1)))
+        with self.assertRaisesRegex(BundleError, "wg.carrier_port: needs proxy-welcome"):
+            check_semantics(carried(("paths", {"order": ["ts-exit", "ts-nano", "utri-ssh"]})))
+        # without the key both stay valid
+        check_semantics(mutated(base(), ("wg.position", above + 1)))
+        check_semantics(mutated(base(), ("paths", {"order": ["ts-exit", "ts-nano", "utri-ssh"]})))
+
+    def test_hub_port_443(self):
+        self.assertIn("wg.endpoint_port: must not be 443", sem_errs(carried(("wg.endpoint_port", 443))))
+        self.assertEqual(sem_errs(mutated(base(), ("wg.endpoint_port", 443))), "")
+
+    def test_port_collision(self):
+        # inbounds, API, xray-ts, wrt-dns, SOCKS, outbounds
+        for port in (1081, 1083, 1085, 1088, 5053, 5055, 5056, 5353, 12345, 15443, 19090, 19150, 19254):
+            with self.assertRaisesRegex(BundleError, "wg.carrier_port: the port is already used", msg=port):
+                self.build(carried(("wg.carrier_port", port)))
+        rule = {"name": "r", "src": "lan", "proto": "udp", "dest_port": "3000-3005", "target": "ACCEPT"}
+        for edit in (("wg.endpoint_port", CARRIER), ("relay.remote_port", CARRIER), ("tailscale.port", CARRIER),
+                     ("relay.socks.local_port", CARRIER), ("firewall_rules", [dict(rule, dest_port=str(CARRIER))])):
+            with self.assertRaisesRegex(BundleError, "already used", msg=edit[0]):
+                self.build(carried(edit))
+        with self.assertRaisesRegex(BundleError, "already used"):
+            self.build(carried(("wg.carrier_port", 3003), ("firewall_rules", [rule])))
+
+
 class Validation(unittest.TestCase):
     def test_schema(self):
         for path, value, want in (
@@ -153,7 +219,9 @@ class Validation(unittest.TestCase):
                 ("wg.peer_public_key", "short", "$.wg.peer_public_key"), ("wg.endpoint_port", 0, "$.wg.endpoint_port"),
                 ("wg.private_key_file", "../key", "$.wg.private_key_file"), ("wg.mtu", 1500, "$.wg.mtu"),
                 ("wg.table", 0, "$.wg.table"), ("wg.pref", 0, "$.wg.pref"), ("wg.position", 0, "$.wg.position"),
-                ("wg.private_key", "x", "$.wg.private_key")):
+                ("wg.private_key", "x", "$.wg.private_key"),
+                ("wg.carrier_port", 0, "$.wg.carrier_port"), ("wg.carrier_port", 1023, "$.wg.carrier_port"),
+                ("wg.carrier_port", 20000, "$.wg.carrier_port"), ("wg.carrier_port", "18443", "$.wg.carrier_port")):
             self.assertIn(want, [p for p, _ in validate(mutated(base(), (path, value)), load_schema())], path)
         for k in ("address", "peer_public_key", "endpoint_port", "private_key_file"):
             self.assertIn("$.wg." + k, [p for p, _ in validate(mutated(base(), ("wg." + k, DELETE)), load_schema())])

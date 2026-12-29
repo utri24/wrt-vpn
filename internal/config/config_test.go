@@ -1,9 +1,11 @@
 package config
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -340,6 +342,7 @@ func TestWGValidation(t *testing.T) {
 	for _, ok := range []string{
 		add(`"mtu": 1280`), add(`"pref": 32764`), add(`"pref": 1`), add(`"table": 1000`),
 		add(`"interface": "wg_hub-0"`), add(`"interface": "abcdefghij12345"`),
+		add(`"carrier_port": 0`), add(`"carrier_port": 1024`), add(`"carrier_port": 19999`),
 	} {
 		mustParse(t, ok)
 	}
@@ -363,6 +366,13 @@ func TestWGValidation(t *testing.T) {
 		{"pref high", add(`"pref": 32765`), "wg.pref"},
 		{"pref negative", add(`"pref": -1`), "wg.pref"},
 		{"unknown key", add(`"bogus": 1`), "bogus"},
+		{"carrier low", add(`"carrier_port": 1023`), "wg.carrier_port"},
+		{"carrier in the source ports", add(`"carrier_port": 20000`), "wg.carrier_port"},
+		{"carrier negative", add(`"carrier_port": -1`), "wg.carrier_port"},
+	}
+	// UDP probe ports of the config (the inbounds: the test below).
+	for _, v := range []string{"19200", "19254"} {
+		cases = append(cases, bad{"carrier on " + v, add(`"carrier_port": ` + v), "wg.carrier_port"})
 	}
 	for _, v := range []string{"-1", "52", "100", "253", "254", "255"} {
 		cases = append(cases, bad{"table " + v, add(`"table": ` + v), "wg.table"})
@@ -373,6 +383,20 @@ func TestWGValidation(t *testing.T) {
 	for _, c := range cases {
 		if _, err := Parse([]byte(c.cfg)); err == nil || !strings.Contains(err.Error(), c.field) {
 			t.Errorf("%s: err %v, want %q", c.name, err, c.field)
+		}
+	}
+}
+
+func TestWGCarrierPortCollidesWithInbounds(t *testing.T) {
+	c := mustParse(t, wgConfig(wgPath, wgSection))
+	for _, addr := range []string{c.ProbeInbound.Addr, c.XrayAPI, c.Utri.SocksAddr} {
+		_, p, err := net.SplitHostPort(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.WG.CarrierPort, _ = strconv.Atoi(p)
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "wg.carrier_port") {
+			t.Errorf("port %s: %v", p, err)
 		}
 	}
 }

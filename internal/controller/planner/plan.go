@@ -224,14 +224,15 @@ func (v *View) nextSteady(ns *NetView, now time.Time, out []Action, id *uint64) 
 	}
 	var wake time.Time
 	hasHigher := false
-	if now.Before(ns.NextRecovery) {
+	due := ns.recoveryDue()
+	if now.Before(due) {
 		for _, p := range v.Order(ns) {
 			if v.rank(ns, p.Tag) < ar {
 				hasHigher = true
 			}
 		}
 		if hasHigher {
-			out = append(out, ScheduleAt{ns.Net, ns.NextRecovery, "recovery"})
+			out = append(out, ScheduleAt{ns.Net, due, "recovery"})
 		}
 		return out
 	}

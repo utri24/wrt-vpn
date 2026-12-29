@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Flow ports and keepalive.
@@ -20,6 +21,13 @@ const (
 	portHistory = 64
 	portTries   = 1000
 	keepalive   = "25"
+)
+
+// Waits of a carried Open.
+const (
+	handshakeWait = 7 * time.Second
+	handshakePoll = 250 * time.Millisecond
+	moveSettle    = 500 * time.Millisecond
 )
 
 // Tunnel is the Observer plus the writing operations. Its methods must not
@@ -80,11 +88,19 @@ func (t *Tunnel) Ensure(ctx context.Context) error {
 }
 
 // Open implements Writer: it makes a new flow from a new source port, with
-// the opener sent before the peer exists. An error before the link is taken
-// down leaves the link as it was; any later error leaves it down. A foreign
-// device under the name is never written.
-func (t *Tunnel) Open(ctx context.Context, reason string) (Flow, error) {
-	ctx, cancel := context.WithTimeout(ctx, OpenBudget-cleanupBudget)
+// the opener sent before the peer exists. A carried flow gets no allowed IPs
+// before its handshake, so no routed packet goes through the carrier. An error
+// before the link is taken down leaves the link as it was; any later error
+// leaves it down. A foreign device under the name is never written.
+func (t *Tunnel) Open(ctx context.Context, reason string, method Method) (Flow, error) {
+	budget := OpenBudget - cleanupBudget
+	if method == Carried {
+		if t.cfg.CarrierPort == 0 {
+			return Flow{}, errors.New("wgtun: no carrier port configured")
+		}
+		budget += CarriedExtra
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	// 1. The hub address.
 	addr, err := t.hubAddress()
@@ -109,7 +125,7 @@ func (t *Tunnel) Open(ctx context.Context, reason string) (Flow, error) {
 	}
 	t.remember(current)
 
-	port, err := t.bringUp(ctx, dst)
+	port, err := t.bringUp(ctx, dst, method)
 	if err != nil {
 		return Flow{}, errors.Join(err, t.takeDown())
 	}
@@ -135,9 +151,10 @@ func (t *Tunnel) takeDown() error {
 	return nil
 }
 
-// bringUp is steps 4 to 9 of Open. The link is down until the last step and
-// has no peer until the opener is out, so no tunnel packet can precede it.
-func (t *Tunnel) bringUp(ctx context.Context, dst netip.AddrPort) (int, error) {
+// bringUp is steps 4 to 9 of Open, and 10 to 12 of a carried one. The link is
+// down until step 9 and has no peer until the opener is out, so no tunnel
+// packet can precede it.
+func (t *Tunnel) bringUp(ctx context.Context, dst netip.AddrPort, method Method) (int, error) {
 	dev := t.cfg.Interface
 	// 4. Link down, no peers.
 	if _, err := t.output(ctx, "link down", "ip", "link", "set", "dev", dev, "down"); err != nil {
@@ -168,16 +185,89 @@ func (t *Tunnel) bringUp(ctx context.Context, dst netip.AddrPort) (int, error) {
 	if err := t.opener.Send(sctx, port, dst); err != nil {
 		return 0, fmt.Errorf("wgtun: opener: %w", withoutAddress(err))
 	}
-	// 8. The peer.
-	if _, err := t.output(ctx, "wg set peer", "wg", "set", dev, "peer", t.cfg.PeerPublicKey,
-		"endpoint", dst.String(), "allowed-ips", "0.0.0.0/0", "persistent-keepalive", keepalive); err != nil {
+	// 8. The peer. A carried one gets the carrier's endpoint and no allowed
+	// IPs; keepalive starts its handshake.
+	peer := []string{"set", dev, "peer", t.cfg.PeerPublicKey, "endpoint", dst.String(), "allowed-ips", "0.0.0.0/0"}
+	if method == Carried {
+		carrier := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(t.cfg.CarrierPort))
+		peer = []string{"set", dev, "peer", t.cfg.PeerPublicKey, "endpoint", carrier.String()}
+	}
+	if _, err := t.output(ctx, "wg set peer", "wg", append(peer, "persistent-keepalive", keepalive)...); err != nil {
 		return 0, err
 	}
 	// 9. Link up and route.
 	if _, err := t.output(ctx, "link up", "ip", "link", "set", "dev", dev, "up"); err != nil {
 		return 0, err
 	}
-	return port, t.replaceRoute(ctx)
+	if err := t.replaceRoute(ctx); err != nil || method != Carried {
+		return port, err
+	}
+	return port, t.move(ctx, dst)
+}
+
+// move is steps 10 to 12 of a carried Open: wait for the handshake, then give
+// the peer the hub endpoint and its allowed IPs.
+func (t *Tunnel) move(ctx context.Context, dst netip.AddrPort) error {
+	dev, key := t.cfg.Interface, t.cfg.PeerPublicKey
+	// 10. The handshake. The context keeps a slow command inside the window.
+	wctx, cancel := context.WithTimeout(ctx, handshakeWait)
+	defer cancel()
+	for end := t.clk.Now().Add(handshakeWait); ; {
+		hs, err := t.peerValue(wctx, "latest-handshakes")
+		if err != nil {
+			return err // a stalled command says nothing about the carrier
+		}
+		if n, err := strconv.ParseInt(hs, 10, 64); err == nil && n > 0 {
+			break
+		}
+		if !t.clk.Now().Before(end) {
+			return ErrNoHandshake
+		}
+		if err := t.sleep(wctx, handshakePoll); err != nil {
+			if ctx.Err() == nil {
+				return ErrNoHandshake
+			}
+			return err
+		}
+	}
+	// 11. The hub, if it is still the one the opener went to. One command: the
+	// kernel applies the endpoint before the allowed IPs.
+	addr, err := t.hubAddress()
+	if err != nil {
+		return err
+	}
+	if addr != dst.Addr() {
+		return errors.New("wgtun: hub address changed during the open")
+	}
+	if _, err := t.output(ctx, "wg set move", "wg", "set", dev, "peer", key,
+		"endpoint", dst.String(), "allowed-ips", "0.0.0.0/0"); err != nil {
+		return err
+	}
+	// 12. A late reply through the carrier moves the endpoint back.
+	if err := t.sleep(ctx, moveSettle); err != nil {
+		return err
+	}
+	ep, err := t.peerValue(ctx, "endpoints")
+	if err != nil {
+		return err
+	}
+	if a, err := netip.ParseAddrPort(ep); err == nil && a.Addr().IsLoopback() {
+		_, err = t.output(ctx, "wg set endpoint", "wg", "set", dev, "peer", key, "endpoint", dst.String())
+		return err
+	}
+	return nil
+}
+
+// sleep waits on the injected clock.
+func (t *Tunnel) sleep(ctx context.Context, d time.Duration) error {
+	timer := t.clk.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("wgtun: wait: %w", ctx.Err())
+	case <-timer.C():
+		return nil
+	}
 }
 
 func (t *Tunnel) ensureGuardAndRules(ctx context.Context) error {

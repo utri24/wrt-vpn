@@ -7,14 +7,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/utri24/wrt-vpn/internal/config"
 	"github.com/utri24/wrt-vpn/internal/controller/planner"
 	"github.com/utri24/wrt-vpn/internal/state"
+	"github.com/utri24/wrt-vpn/internal/wgtun"
 	"github.com/utri24/wrt-vpn/internal/wgtun/wgfake"
 )
 
 // The config with a wg path under the same random faults, plus the tunnel
-// faults F12 to F15, outside changes (address, fingerprint, wg-reopen), a dead
-// WAN and a missing command. W1 to W6 are read from the tunnel model, the
+// faults F12 to F16, outside changes (address, fingerprint, wg-reopen), a dead
+// WAN, a dead carrier and a missing command. W1 to W7 are read from the tunnel model, the
 // openers it was asked to send and what the controller publishes.
 
 // chaosWithWG selects the config of the run (see chaosExecute).
@@ -40,6 +42,13 @@ type chaosWG struct {
 
 func (c *chaos) startWG(o opts) {
 	c.paths, c.tags = chaosWGPaths, chaosWGTags
+	user := o.cfg
+	o.cfg = func(cfg *config.Config) {
+		if user != nil {
+			user(cfg)
+		}
+		withCarrier(cfg)
+	}
 	w := newWGEnv(c.t, o, nil)
 	w.noAssert = true
 	c.wg = &chaosWG{wgEnv: w}
@@ -100,6 +109,30 @@ func chaosWGActions() []chaosAction {
 			c.addFault(&fault{name: "F14 every flow freezes", heal: func() { w.set(func() { w.freezeNew = false }) }})
 			c.logf("F14 every flow is frozen")
 		}},
+		{6, "F16 method", func(c *chaos) {
+			w := c.wg
+			m := []wgtun.Method{wgtun.Direct, wgtun.Carried}[c.pick(2)]
+			w.set(func() { w.frozenBy[m] = true })
+			name := "F16 " + m.String()
+			c.addFault(&fault{name: name, heal: func() {
+				if !c.hasFault(name) { // another one may overlap
+					w.set(func() { delete(w.frozenBy, m) })
+				}
+			}})
+			c.logf("F16 %s flows are frozen", m)
+		}},
+		{3, "carrier dead", func(c *chaos) {
+			w := c.wg
+			w.k.CarrierDead = true
+			c.addFault(&fault{name: "tunnel carrier dead", heal: func() {
+				w.k.CarrierDead = c.hasFault("tunnel carrier dead")
+			}})
+			c.logf("nothing comes back through the carrier")
+		}},
+		{2, "late reply", func(c *chaos) {
+			c.wg.k.LateReplies++
+			c.logf("a late carrier reply follows the next move")
+		}},
 		{3, "F15 rules", func(c *chaos) { c.wg.k.FlushRules(); c.logf("F15 ip rules flushed") }},
 		{3, "F15 link", func(c *chaos) { c.wg.k.DeleteLinks(); c.logf("F15 interface removed") }},
 		{2, "F15 route", func(c *chaos) { c.wg.k.DropRoutes(); c.logf("F15 route removed") }},
@@ -131,7 +164,11 @@ func (c *chaos) healWG() {
 	w := c.wg
 	w.k.FailAt(0, wgfake.Failure{})
 	w.k.MissingTool = ""
-	w.set(func() { w.openerFail, w.freezeNew, w.wanDown = false, false, false })
+	w.k.CarrierDead, w.k.LateReplies = false, 0
+	w.set(func() {
+		w.openerFail, w.freezeNew, w.wanDown = false, false, false
+		clear(w.frozenBy)
+	})
 	// A path the self-check disabled for a wrong route (F10) stays so until a
 	// new Xray generation: the fixed routing arrives with a restart. Without
 	// one the path has no data probe, and W6 is about the tunnel.
@@ -150,7 +187,7 @@ func (c *chaos) healWG() {
 
 // tunnelFault reports a fault that only the tunnel sees.
 func tunnelFault(name string) bool {
-	for _, p := range []string{"F12", "F13", "F14", "tunnel ", "F6 wg "} {
+	for _, p := range []string{"F12", "F13", "F14", "F16", "tunnel ", "F6 wg "} {
 		if strings.HasPrefix(name, p) {
 			return true
 		}
@@ -163,7 +200,7 @@ func (c *chaos) checkWG(snap *state.Snapshot) {
 	if w == nil {
 		return
 	}
-	// W1 and W2, as the model saw the packets.
+	// W1, W2 and W7, as the model saw the packets and peers.
 	for _, v := range w.k.Violations() {
 		c.fail(v[:2], "%s", v)
 	}
@@ -284,7 +321,8 @@ func (c *chaos) checkW5(snap *state.Snapshot) {
 
 // w6Bound is the deadline of W6 from the state at the heal: the time to the
 // next data probe (the active cadence of a selected path, else the handshake
-// limit), one back-off step and 90 s.
+// limit), one back-off step and 90 s. With a carrier the first open may use the
+// method that does not work: two such rounds and 120 s.
 func (c *chaos) w6Bound(snap *state.Snapshot) time.Duration {
 	probe := planner.WGStaleAfter
 	if snap.Selections.TCP.Selected == "wg" {
@@ -294,7 +332,10 @@ func (c *chaos) w6Bound(snap *state.Snapshot) time.Duration {
 	if snap.WG != nil {
 		level = snap.WG.Level
 	}
-	return probe + w4Delay(level) + 90*time.Second
+	if c.e.l.cfg.WG.CarrierPort == 0 {
+		return probe + w4Delay(level) + 90*time.Second
+	}
+	return 2*probe + w4Delay(level) + w4Delay(level+1) + 120*time.Second
 }
 
 // checkW6: with every fault healed the tunnel gets a working flow by itself,
@@ -353,6 +394,13 @@ func TestChaosWGChecksCanFail(t *testing.T) {
 		"guard gone under the override": {"W1", func(c *chaos) { c.wg.k.RemoveGuard(); check(c) }},
 		"new port without opener": {"W2", func(c *chaos) {
 			if _, _, err := c.wg.k.Exec(c.t.Context(), "wg", "set", "wgvpn", "listen-port", "1234", "private-key", c.wg.wcfg.PrivateKeyFile); err != nil {
+				c.t.Fatal(err)
+			}
+			check(c)
+		}},
+		"allowed IPs on the carrier": {"W7", func(c *chaos) {
+			if _, _, err := c.wg.k.Exec(c.t.Context(), "wg", "set", "wgvpn", "peer", wgfake.PeerKey,
+				"endpoint", "127.0.0.1:19300", "allowed-ips", "0.0.0.0/0"); err != nil {
 				c.t.Fatal(err)
 			}
 			check(c)
@@ -469,6 +517,22 @@ func TestChaosWGRecoveryBound(t *testing.T) {
 		s.Selections.TCP.Selected = tc.selected
 		if got := c.w6Bound(s); got != tc.want {
 			t.Errorf("%+v: %v", tc, got)
+		}
+	}
+	w.l.cfg.WG.CarrierPort = wgCarrier
+	for _, tc := range []struct {
+		selected string
+		level    int
+		want     time.Duration
+	}{
+		{"proxy-welcome", 0, 550 * time.Second},
+		{"proxy-welcome", 5, 2320 * time.Second},
+		{"wg", 2, 420 * time.Second},
+	} {
+		s := &state.Snapshot{WG: &state.WG{Level: tc.level}}
+		s.Selections.TCP.Selected = tc.selected
+		if got := c.w6Bound(s); got != tc.want {
+			t.Errorf("carrier %+v: %v", tc, got)
 		}
 	}
 }

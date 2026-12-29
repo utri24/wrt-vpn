@@ -2,8 +2,12 @@
 // executes the ip, wg and nft commands and the opener on a small model,
 // records the datagrams the model would emit and checks two contracts as it
 // goes: marked packets leave only through the tunnel once the guard exists
-// (W1), and no tunnel datagram precedes the opener for its source port and
-// endpoint (W2).
+// (W1), no tunnel datagram precedes the opener for its source port and
+// endpoint (W2), and no command gives allowed IPs to a peer at a loopback
+// endpoint (W7).
+//
+// A peer at a loopback endpoint sends to the carrier. Its one exception to W2
+// is that the opener went to the hub, not to the carrier.
 package wgfake
 
 import (
@@ -49,9 +53,12 @@ type Packet struct {
 
 // Peer is a WireGuard peer of the model.
 type Peer struct {
-	Endpoint  netip.AddrPort
-	Keepalive int
-	Handshake time.Time
+	Endpoint netip.AddrPort
+	// AllowedIPs is "" for a peer that no routed packet can be sent to.
+	AllowedIPs string
+	Keepalive  int
+	Handshake  time.Time
+	replyAt    time.Time // the delayed handshake through the carrier
 }
 
 // Link is a network interface of the model.
@@ -89,6 +96,13 @@ type Kernel struct {
 	Routes map[string]string // table -> device of its default route
 	// HubAnswers: a tunnel datagram completes a handshake.
 	HubAnswers bool
+	// CarrierDead: nothing comes back through the carrier. CarrierDelay is how
+	// long its handshake takes.
+	CarrierDead  bool
+	CarrierDelay time.Duration
+	// LateReplies is how many of the next moves to the hub are followed by a
+	// late reply through the carrier, which takes the endpoint back.
+	LateReplies int
 	// MissingTool names a command that is not installed.
 	MissingTool string
 	// Calls logs every command and opener, Packets every datagram.
@@ -106,6 +120,7 @@ type Kernel struct {
 	failure    Failure
 	violations []string
 	busyPorts  []int
+	carried    map[int]bool // source ports that sent to the carrier
 }
 
 // Config writes an address file under dir and returns a matching wg section
@@ -126,7 +141,7 @@ func Config(dir string) (config.WG, error) {
 func New(root string, clk clock.Clock) (*Kernel, error) {
 	k := &Kernel{
 		Links: map[string]*Link{}, Routes: map[string]string{"main": WAN},
-		HubAnswers: true, root: root, clk: clk,
+		HubAnswers: true, root: root, clk: clk, carried: map[int]bool{},
 	}
 	for _, d := range []string{"proc/net", "proc/sys/net/ipv4/conf", "sys/module/wireguard"} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
@@ -315,14 +330,58 @@ func (k *Kernel) emit(l *Link) {
 		if !p.Endpoint.IsValid() {
 			continue
 		}
-		if !slices.Contains(k.Packets, Packet{Opener: true, Port: l.Port, Dst: p.Endpoint}) {
+		loop := p.Endpoint.Addr().IsLoopback()
+		if !slices.ContainsFunc(k.Packets, func(q Packet) bool {
+			return q.Opener && q.Port == l.Port && (loop || q.Dst == p.Endpoint)
+		}) {
 			k.violations = append(k.violations, fmt.Sprintf("W2: tunnel packet from port %d before its opener", l.Port))
 		}
 		k.Packets = append(k.Packets, Packet{Port: l.Port, Dst: p.Endpoint})
-		if k.HubAnswers {
+		switch {
+		case loop:
+			k.carried[l.Port] = true
+			if p.replyAt.IsZero() {
+				p.replyAt = k.clk.Now().Add(k.CarrierDelay)
+			}
+			k.reply(p)
+		case k.HubAnswers:
 			p.Handshake = k.clk.Now()
 		}
 	}
+}
+
+// reply completes the handshake through the carrier once it is due.
+func (k *Kernel) reply(p *Peer) {
+	if p.Handshake.IsZero() && !p.replyAt.IsZero() && !k.clk.Now().Before(p.replyAt) && k.HubAnswers && !k.CarrierDead {
+		p.Handshake = k.clk.Now()
+	}
+}
+
+// CarriedPort reports that the flow from port was opened through the carrier.
+func (k *Kernel) CarriedPort(port int) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.carried[port]
+}
+
+// TunnelDst is where a packet routed into the tunnel interface is sent; ok is
+// false when the kernel refuses it: no up interface, or no peer with allowed IPs.
+func (k *Kernel) TunnelDst(name string) (netip.AddrPort, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.tunnelDst(k.Links[name])
+}
+
+func (k *Kernel) tunnelDst(l *Link) (netip.AddrPort, bool) {
+	if l == nil || !l.Up || len(l.Peers) != 1 {
+		return netip.AddrPort{}, false
+	}
+	for _, p := range l.Peers {
+		if p.AllowedIPs != "" && p.Endpoint.IsValid() {
+			return p.Endpoint, true
+		}
+	}
+	return netip.AddrPort{}, false
 }
 
 func (k *Kernel) bound(port int) bool {
@@ -663,6 +722,7 @@ func (k *Kernel) wg(args []string) (string, error) {
 				}
 				fmt.Fprintf(&out, "%s\t%s\n", key, ep)
 			default:
+				k.reply(p)
 				var at int64
 				if !p.Handshake.IsZero() {
 					at = p.Handshake.Unix()
@@ -693,21 +753,55 @@ func (k *Kernel) wg(args []string) (string, error) {
 		delete(l.Peers, v[1])
 		return "", nil
 	}
-	if v, ok := match(args, "set * peer * endpoint * allowed-ips 0.0.0.0/0 persistent-keepalive *"); ok {
-		l, err := k.wgLink(v[0])
-		if err != nil {
-			return "", err
+	for _, pattern := range []string{
+		"set * peer * endpoint * allowed-ips 0.0.0.0/0 persistent-keepalive *",
+		"set * peer * endpoint * persistent-keepalive *",
+		"set * peer * endpoint * allowed-ips 0.0.0.0/0",
+		"set * peer * endpoint *",
+	} {
+		if v, ok := match(args, pattern); ok {
+			return "", k.setPeer(v, pattern)
 		}
-		ep, err1 := netip.ParseAddrPort(v[2])
-		every, err2 := strconv.Atoi(v[3])
-		if err := errors.Join(err1, err2); err != nil {
-			return "", err
-		}
-		l.Peers[v[1]] = &Peer{Endpoint: ep, Keepalive: every}
-		k.emit(l)
-		return "", nil
 	}
 	return "", errUnknown
+}
+
+// setPeer is `wg set ... peer ... endpoint`: it makes the peer or changes what
+// the command names.
+func (k *Kernel) setPeer(v []string, pattern string) error {
+	l, err := k.wgLink(v[0])
+	if err != nil {
+		return err
+	}
+	ep, err := netip.ParseAddrPort(v[2])
+	if err != nil {
+		return err
+	}
+	p := l.Peers[v[1]]
+	if p == nil {
+		p = &Peer{}
+		l.Peers[v[1]] = p
+	}
+	carrier := p.Endpoint
+	p.Endpoint = ep
+	allows := strings.Contains(pattern, "allowed-ips")
+	if allows {
+		p.AllowedIPs = "0.0.0.0/0"
+	}
+	if strings.Contains(pattern, "keepalive") {
+		if p.Keepalive, err = strconv.Atoi(v[len(v)-1]); err != nil {
+			return err
+		}
+	}
+	if p.AllowedIPs != "" && ep.Addr().IsLoopback() {
+		k.violations = append(k.violations, "W7: routed packets can leave through the carrier")
+	}
+	k.emit(l)
+	if allows && k.LateReplies > 0 && carrier.Addr().IsLoopback() {
+		k.LateReplies--
+		p.Endpoint = carrier
+	}
+	return nil
 }
 
 // nft models one table. An installing script is one transaction: it is
@@ -757,17 +851,15 @@ func (k *Kernel) nft(args []string) (string, error) {
 }
 
 // Flow reports the flow marked IPv4 traffic uses: ok when it leaves by an up
-// interface that has one peer.
+// interface that has one peer with allowed IPs.
 func (k *Kernel) Flow() (port int, endpoint netip.AddrPort, ok bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	dev, leaves := k.egress(false, wgtun.Mark, false)
 	l := k.Links[dev]
-	if !leaves || l == nil || !l.Up || len(l.Peers) != 1 {
+	endpoint, ok = k.tunnelDst(l)
+	if !leaves || !ok {
 		return 0, netip.AddrPort{}, false
-	}
-	for _, p := range l.Peers {
-		endpoint = p.Endpoint
 	}
 	return l.Port, endpoint, true
 }

@@ -157,6 +157,9 @@ type WG struct {
 	Table          int    `json:"table"`
 	// Pref is the first of two consecutive ip rule priorities.
 	Pref int `json:"pref"`
+	// CarrierPort is a loopback UDP inbound that forwards to the hub
+	// endpoint; 0: the tunnel is only opened directly.
+	CarrierPort int `json:"carrier_port,omitempty"`
 }
 
 // Speed configures the optional throughput check of the selected TCP path
@@ -507,6 +510,16 @@ func (c *Config) Validate() error {
 		if err := c.WG.validate(); err != nil {
 			return err
 		}
+		if n := c.WG.CarrierPort; n != 0 {
+			used := ports[n] != ""
+			for _, addr := range []string{c.ProbeInbound.Addr, c.XrayAPI, c.Utri.SocksAddr} {
+				_, p, err := net.SplitHostPort(addr)
+				used = used || err == nil && p == strconv.Itoa(n)
+			}
+			if used {
+				return fmt.Errorf("wg.carrier_port: %d is already used by the config", n)
+			}
+		}
 		// UDP must follow TCP off fail_open. A kernel check can reject wg and
 		// ts-exit; without another UDP path only a rejected one would be left.
 		other := false
@@ -704,6 +717,10 @@ func (w *WG) validate() error {
 	}
 	if w.EndpointPort < 1 || w.EndpointPort > 65535 {
 		return fmt.Errorf("wg.endpoint_port: %d out of range", w.EndpointPort)
+	}
+	// Below the tunnel's source ports (wgtun picks 20000 to 60000).
+	if w.CarrierPort != 0 && (w.CarrierPort < 1024 || w.CarrierPort > 19999) {
+		return fmt.Errorf("wg.carrier_port: %d not in [1024,19999]", w.CarrierPort)
 	}
 	if w.MTU < 1280 || w.MTU > 1420 {
 		return fmt.Errorf("wg.mtu: %d not in [1280,1420]", w.MTU)

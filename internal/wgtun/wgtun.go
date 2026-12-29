@@ -31,12 +31,32 @@ import (
 const Mark uint32 = 0x8000000
 
 // Overall deadlines of the operations; a caller's worker timeout must exceed
-// them. OpenBudget includes the cleanup after a failure.
+// them. OpenBudget includes the cleanup after a failure; a carried open has
+// CarriedExtra more, for the handshake wait and the move.
 const (
 	CheckBudget  = 10 * time.Second
 	EnsureBudget = 10 * time.Second
 	OpenBudget   = 15 * time.Second
+	CarriedExtra = 10 * time.Second
 )
+
+// Method is the way Open brings a flow up.
+type Method uint8
+
+const (
+	// Direct gives the peer the hub endpoint at once.
+	Direct Method = iota
+	// Carried makes the handshake through the loopback carrier and then moves
+	// the flow to the hub endpoint.
+	Carried
+)
+
+func (m Method) String() string {
+	if m == Carried {
+		return "carried"
+	}
+	return "direct"
+}
 
 const (
 	// cmdTimeout bounds every external command and the opener.
@@ -55,6 +75,8 @@ var (
 	ErrAddressFile = errors.New("wgtun: no usable hub address in the address file")
 	// ErrLinkNotDown: a failed Open could not make sure the link is down.
 	ErrLinkNotDown = errors.New("wgtun: link could not be taken down")
+	// ErrNoHandshake: a carried Open saw no handshake through the carrier.
+	ErrNoHandshake = errors.New("wgtun: no handshake through the carrier")
 	// ErrForeignDevice: the configured name belongs to a device that is not
 	// WireGuard. Nothing is changed for it.
 	ErrForeignDevice = errors.New("wgtun: the interface name belongs to a device that is not WireGuard")
@@ -136,7 +158,7 @@ type Reader interface {
 // Writer changes the tunnel.
 type Writer interface {
 	Ensure(ctx context.Context) error
-	Open(ctx context.Context, reason string) (Flow, error)
+	Open(ctx context.Context, reason string, method Method) (Flow, error)
 }
 
 // Options configure an Observer or a Tunnel.

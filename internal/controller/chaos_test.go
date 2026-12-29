@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,7 +61,7 @@ import (
 // slack of a fault that straddles a step). A repeating event (one per
 // reconcile while a write keeps failing) breaks it.
 var chaosIDs = []string{"I1", "I2", "I2p", "I3", "I4", "I5", "I6", "I7", "I8", "E1", "L1", "L2", "L3",
-	"W1", "W2", "W3", "W4", "W5", "W6", "S2", "S3", "S4", "S5"}
+	"W1", "W2", "W3", "W4", "W5", "W6", "W7", "S2", "S3", "S4", "S5"}
 
 // chaosEnabled is the set of invariants TestChaos enforces. An id left out is
 // known red and runs in TestChaosKnownRed (with its seeds in chaosKnownRedSeeds);
@@ -70,7 +71,7 @@ var chaosIDs = []string{"I1", "I2", "I2p", "I3", "I4", "I5", "I6", "I7", "I8", "
 var chaosEnabled = map[string]bool{
 	"I1": true, "I2": true, "I2p": true, "I3": true, "I4": true, "I5": true,
 	"I6": true, "I7": true, "I8": true, "E1": true, "L1": true, "L2": true, "L3": true,
-	"W1": true, "W2": true, "W3": true, "W4": true, "W5": true, "W6": true,
+	"W1": true, "W2": true, "W3": true, "W4": true, "W5": true, "W6": true, "W7": true,
 	"S2": true, "S3": true, "S4": true, "S5": true,
 }
 
@@ -225,6 +226,11 @@ func (c *chaos) addFault(f *fault) {
 	}
 	c.faults = append(c.faults, f)
 	c.applyPaths()
+}
+
+// hasFault reports an active fault of that name; a healing one is not active.
+func (c *chaos) hasFault(name string) bool {
+	return slices.ContainsFunc(c.faults, func(f *fault) bool { return f.name == name })
 }
 
 func (c *chaos) healFault(i int) {

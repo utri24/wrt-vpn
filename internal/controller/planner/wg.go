@@ -5,9 +5,10 @@ import (
 
 	"github.com/utri24/wrt-vpn/internal/config"
 	"github.com/utri24/wrt-vpn/internal/health"
+	"github.com/utri24/wrt-vpn/internal/wgtun"
 )
 
-// The wg path: when to open a new tunnel flow (WGPolicy), and what a
+// The wg path: when and how to open a new tunnel flow (WGPolicy), and what a
 // rejected or repairing path does to the view.
 
 // WGReason says why a new tunnel flow is wanted. The lower value is the one
@@ -61,9 +62,16 @@ const (
 // wgDelays are the pauses after the n-th open since the back-off started.
 var wgDelays = [...]time.Duration{0, 30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
 
-// WGPolicy decides when the next open may start. It is pure state: the owner
-// feeds it reasons, times and outcomes. The zero value is ready.
+// WGPolicy decides when the next open may start and by which method. It is
+// pure state: the owner feeds it reasons, times and outcomes. The zero value is
+// ready and opens directly.
 type WGPolicy struct {
+	// Carrier: a carrier is configured, so carried is a method.
+	Carrier bool
+	// flow made the live flow (an adopted one counts as direct), used the last
+	// open, next is wanted. next changes only on evidence about a method.
+	flow, used, next wgtun.Method
+
 	pending   uint8 // bit per WGReason
 	level     int   // opens since the back-off started, capped
 	last      time.Time
@@ -145,6 +153,7 @@ func (p *WGPolicy) Started(now time.Time) {
 	p.settle(now)
 	// An open of any reason starts the ten quiet minutes anew.
 	p.pending, p.last, p.lastFail = 0, now, now
+	p.used = p.Method()
 	p.level = min(p.level+1, len(wgDelays)-1)
 }
 
@@ -154,6 +163,7 @@ func (p *WGPolicy) Started(now time.Time) {
 func (p *WGPolicy) Finished(now time.Time, ok, noTool bool) {
 	p.last = now
 	if ok {
+		p.flow = p.used
 		p.dropProbeReasons()
 	} else {
 		p.lastFail = now
@@ -162,6 +172,29 @@ func (p *WGPolicy) Finished(now time.Time, ok, noTool bool) {
 		p.floor = now.Add(wgDelays[len(wgDelays)-1])
 	}
 }
+
+// Method is the method of the next open.
+func (p *WGPolicy) Method() wgtun.Method {
+	if !p.Carrier {
+		return wgtun.Direct
+	}
+	return p.next
+}
+
+// Flow is the method that made the live flow.
+func (p *WGPolicy) Flow() wgtun.Method { return p.flow }
+
+// Confirmed records that a data probe confirmed a failure of the live flow:
+// the next open uses the other method.
+func (p *WGPolicy) Confirmed() {
+	p.next = wgtun.Carried
+	if p.flow == wgtun.Carried {
+		p.next = wgtun.Direct
+	}
+}
+
+// NoHandshake records that a carried open got no handshake.
+func (p *WGPolicy) NoHandshake() { p.next = wgtun.Direct }
 
 // ToolsPresent forgets a missing command.
 func (p *WGPolicy) ToolsPresent() { p.floor = time.Time{} }
@@ -217,8 +250,8 @@ func (v *View) RejectKernel(tag string, now time.Time) {
 }
 
 // ResetFlow records that tag has a new flow: what was learned about the old
-// one is dropped and the next probe of the path is due at once (the recovery
-// probe at most once per EarlyRecoveryMinGap).
+// one is dropped and the next probe of the path is due at once (a recovery
+// probe within EarlyRecoveryMinGap of the last early one waits for its end).
 func (v *View) ResetFlow(tag string, now time.Time) {
 	for _, ns := range []*NetView{&v.TCP, &v.UDP} {
 		p := ns.path(tag)
@@ -242,30 +275,41 @@ func (v *View) ResetFlow(tag string, now time.Time) {
 		if !fo && v.rank(ns, tag) >= v.rank(ns, ns.Selected) {
 			continue
 		}
-		if !ns.LastEarlyRecovery.IsZero() && now.Sub(ns.LastEarlyRecovery) < EarlyRecoveryMinGap {
-			continue
+		at := now
+		if end := ns.LastEarlyRecovery.Add(EarlyRecoveryMinGap); !ns.LastEarlyRecovery.IsZero() && end.After(now) {
+			at = end
 		}
-		ns.LastEarlyRecovery = now
-		if fo {
-			ns.NextFailOpenRound = now
-		} else {
-			ns.recoverNow(now)
+		switch {
+		case fo && at.Before(ns.NextFailOpenRound):
+			ns.LastEarlyRecovery, ns.NextFailOpenRound = at, at
+		case !fo && ns.recoverBy(at):
+			ns.LastEarlyRecovery = at
 		}
 	}
 }
 
-// recoverNow makes the recovery tick due at once, or right after the one that
-// is running.
-func (ns *NetView) recoverNow(now time.Time) {
-	ns.NextRecovery, ns.recoverAgain = now, ns.RecoveryOpen > 0
+// recoverBy asks for a recovery tick at the given time, or right after the one
+// that is running then. It reports false when an earlier request is pending.
+func (ns *NetView) recoverBy(at time.Time) bool {
+	if !ns.recoverAt.IsZero() && !at.Before(ns.recoverAt) {
+		return false
+	}
+	ns.recoverAt = at
+	return true
 }
 
-// recoveryDone schedules the next recovery tick after the last probe of one.
+// recoveryDue is when the next recovery tick may start.
+func (ns *NetView) recoveryDue() time.Time {
+	if !ns.recoverAt.IsZero() && ns.recoverAt.Before(ns.NextRecovery) {
+		return ns.recoverAt
+	}
+	return ns.NextRecovery
+}
+
+// recoveryDone schedules the next regular recovery tick after the last probe
+// of one.
 func (v *View) recoveryDone(ns *NetView, at time.Time) {
 	ns.NextRecovery = at.Add(v.recoveryInterval(ns))
-	if ns.recoverAgain {
-		ns.NextRecovery, ns.recoverAgain = at, false
-	}
 }
 
 // Retire releases the in-flight probe of tag on net without a result.

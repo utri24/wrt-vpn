@@ -46,6 +46,7 @@ The random fault run injects these, in any order and combination:
 | F13 | A tunnel command (`ip`, `wg`, `nft`) fails before or after it applied. |
 | F14 | The current tunnel flow is frozen: nothing passes until a new source port is used. |
 | F15 | The tunnel's ip rules, route or interface vanish (for example netifd flushes the rules). The nft guard is removed only by the controller. |
+| F16 | Flows opened by one method (`direct` or `carried`) are frozen. |
 
 ## Safety invariants
 
@@ -70,10 +71,11 @@ They apply when the config has a `wg` section.
 | Id | Name | Contract |
 | --- | --- | --- |
 | W1 | wg-fail-closed | A packet carrying the `wg` mark leaves only through the tunnel interface, over IPv4 and IPv6, whatever happens to ip rules, routes or the interface. The path is not eligible before the guard that enforces this is installed. |
-| W2 | opener-first | No tunnel packet leaves from a new source port, or to a new hub endpoint, before an opener was sent from that port to that endpoint. Known limit: after an uplink change the existing flow may send over the new uplink until the reopen. |
+| W2 | opener-first | No tunnel packet leaves from a new source port, or to a new hub endpoint, before an opener was sent from that port to that endpoint. The opener to the hub is mandatory for both methods; one exception: the handshake a carried open sends to the loopback carrier. Known limit: after an uplink change the existing flow may send over the new uplink until the reopen. |
 | W3 | one-tunnel-op | At most one tunnel operation runs at a time, never on the owner goroutine. In shadow mode nothing is ever written. |
 | W4 | bounded-rotation | Flow opens caused by failures follow the back-off (30 s to 900 s), whatever the trigger. No open starts unless the last WAN check passed, made after the last uplink change the owner had seen. Known limit: the uplink can change between that check and the end of the open; the change then asks for the next open, which is checked again. |
 | W5 | wg-is-optional | A tunnel failure of any kind makes only the `wg` path ineligible. It never stops the controller and never blocks probes, syncs or switches of the other paths. The one exception: a repair in progress may delay the confirmation of `wg` itself by at most 15 s. |
+| W7 | carrier-no-data | Before a carried open moves the flow to the hub, no packet routed into the tunnel leaves through the carrier, whatever happens to ip rules, routes, the guard or the controller. |
 
 ### Throughput check
 
@@ -96,7 +98,7 @@ They hold once faults stop.
 | L1 | converges | With the Xray API healthy, the real override of every managed balancer equals its want, except in two bounded windows: (a) recovery: for at most three reconcile periods (15 s) after the last fault; (b) change: for at most one reconcile period (5 s) after the want itself last changed (fail-back, recovery, a new decision). Outside both windows a difference is a violation. The reported `actual` equals the real override whenever it is not empty; it is empty while a sync is writing that balancer (the fact is hidden), for that sync only. |
 | L2 | leaves-direct | With the Xray API healthy and at least one VPN path passing its probe, the real TCP override leaves direct within the fail-open recovery bound of the ADR (first passing VPN test, plus one sync). |
 | L3 | no-silent-hold | A want that cannot be written (tag refused, ordering hold, repeated RPC error, unreadable generation) raises one event per cause. The controller never waits silently. |
-| W6 | wg-recovers | Once faults stop and the WAN works, the tunnel has a working flow without operator action, within: the time to the next data probe of the path (active or recovery cadence, or the 200 s handshake limit), plus one back-off step (at most 900 s), plus 90 s. |
+| W6 | wg-recovers | Once faults stop and the WAN works, the tunnel has a working flow without operator action, within: twice (the time to the next data probe of the path, at most the 600 s recovery interval or the 200 s handshake limit, plus one back-off step of at most 900 s), plus 120 s. Two rounds, because a first open may use the method that does not work here. |
 
 ## Deliberate holds
 

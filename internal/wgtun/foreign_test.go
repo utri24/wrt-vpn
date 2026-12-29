@@ -29,7 +29,7 @@ func (e *env) rpFilter(t *testing.T) string {
 
 func TestForeignDeviceIsNotTouched(t *testing.T) {
 	for name, op := range map[string]func(e *env) error{
-		"open":   func(e *env) error { _, err := e.tun.Open(ctx, "test"); return err },
+		"open":   func(e *env) error { _, err := e.tun.Open(ctx, "test", wgtun.Direct); return err },
 		"ensure": func(e *env) error { return e.tun.Ensure(ctx) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -78,7 +78,7 @@ func TestForeignDeviceInCleanup(t *testing.T) {
 		}
 		return wgfake.ErrInjected
 	}))
-	if _, err := tun.Open(ctx, "test"); err == nil {
+	if _, err := tun.Open(ctx, "test", wgtun.Direct); err == nil {
 		t.Fatal("no error")
 	}
 	if !e.link().Up {

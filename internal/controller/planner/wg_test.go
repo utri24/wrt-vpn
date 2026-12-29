@@ -7,6 +7,7 @@ import (
 
 	"github.com/utri24/wrt-vpn/internal/config"
 	"github.com/utri24/wrt-vpn/internal/health"
+	"github.com/utri24/wrt-vpn/internal/wgtun"
 )
 
 func TestWGPolicy(t *testing.T) {
@@ -113,6 +114,80 @@ func TestWGPolicy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWGMethod(t *testing.T) {
+	t0 := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	const d, c = wgtun.Direct, wgtun.Carried
+	cases := map[string]struct {
+		steps []string
+		next  wgtun.Method
+		flow  wgtun.Method
+	}{
+		"zero value":                        {nil, d, d},
+		"confirmed failure of a direct":     {[]string{"start", "ok", "confirm"}, c, d},
+		"confirmed again before an open":    {[]string{"start", "ok", "confirm", "confirm"}, c, d},
+		"a success changes only the flow":   {[]string{"confirm", "start", "ok"}, c, c},
+		"confirmed failure of a carried":    {[]string{"confirm", "start", "ok", "confirm"}, d, c},
+		"no handshake":                      {[]string{"confirm", "start", "fail", "nohandshake"}, d, d},
+		"no handshake, carried flow before": {[]string{"confirm", "start", "ok", "start", "nohandshake"}, d, c},
+		// A local failure leaves the old flow; the next failure of it points
+		// to the same method.
+		"early local failure":             {[]string{"start", "ok", "confirm", "start", "fail"}, c, d},
+		"early local failure, then again": {[]string{"start", "ok", "confirm", "start", "fail", "confirm"}, c, d},
+		"no tools":                        {[]string{"confirm", "start", "notool", "tools"}, c, d},
+		"address and uplink changes":      {[]string{"confirm", "start", "ok", "address", "uplink", "start"}, c, c},
+		"broken":                          {[]string{"confirm", "start", "ok", "broken", "start", "fail"}, c, c},
+		"passed probe":                    {[]string{"start", "ok", "pass"}, d, d},
+		"hold":                            {[]string{"confirm", "hold"}, c, d},
+	}
+	for name, tc := range cases {
+		for _, carrier := range []bool{true, false} {
+			p := WGPolicy{Carrier: carrier}
+			for i, s := range tc.steps {
+				now := t0.Add(time.Duration(i) * time.Minute)
+				switch s {
+				case "start":
+					p.Started(now)
+				case "ok":
+					p.Finished(now, true, false)
+				case "fail":
+					p.Finished(now, false, false)
+				case "notool":
+					p.Finished(now, false, true)
+				case "tools":
+					p.ToolsPresent()
+				case "confirm":
+					p.Confirmed()
+				case "nohandshake":
+					p.NoHandshake()
+				case "address":
+					p.Raise(WGAddressChange, now)
+				case "uplink":
+					p.Raise(WGWANChange, now)
+				case "broken":
+					p.Raise(WGBroken, now)
+				case "pass":
+					p.ProbePassed(now)
+				case "hold":
+					p.Hold(now)
+				default:
+					t.Fatalf("unknown step %q", s)
+				}
+			}
+			next, flow := tc.next, tc.flow
+			if !carrier {
+				next, flow = d, d
+			}
+			if got := p.Method(); got != next {
+				t.Errorf("%s (carrier %v): next %v, want %v", name, carrier, got, next)
+			}
+			// Without a carrier no confirmation can lead to a carried flow.
+			if got := p.Flow(); got != flow {
+				t.Errorf("%s (carrier %v): flow %v, want %v", name, carrier, got, flow)
+			}
+		}
 	}
 }
 
@@ -277,14 +352,24 @@ func TestWGResetFlow(t *testing.T) {
 	h.v.TCP.Selected = "proxy-welcome"
 	h.v.TCP.NextRecovery = t0.Add(time.Hour)
 	h.v.ResetFlow("wg", h.now)
-	if !h.v.TCP.NextRecovery.Equal(t0) {
-		t.Fatalf("recovery at %v", h.v.TCP.NextRecovery)
+	if !h.v.TCP.recoveryDue().Equal(t0) {
+		t.Fatalf("recovery at %v", h.v.TCP.recoveryDue())
 	}
-	h.v.TCP.NextRecovery = t0.Add(time.Hour)
+	h.v.TCP.recoverAt = time.Time{} // consumed by the tick
 	h.at(30 * time.Second)
+	for range 2 { // inside the gap it waits for the end; another one changes nothing
+		h.v.ResetFlow("wg", h.now)
+		if !h.v.TCP.recoveryDue().Equal(t0.Add(EarlyRecoveryMinGap)) {
+			t.Fatalf("second early recovery at %v", h.v.TCP.recoveryDue())
+		}
+		h.at(40 * time.Second)
+	}
+	// The gap counts from the postponed one.
+	h.at(EarlyRecoveryMinGap + 10*time.Second)
+	h.v.TCP.recoverAt = time.Time{}
 	h.v.ResetFlow("wg", h.now)
-	if !h.v.TCP.NextRecovery.Equal(t0.Add(time.Hour)) {
-		t.Fatal("second early recovery inside the gap")
+	if !h.v.TCP.recoveryDue().Equal(t0.Add(2 * EarlyRecoveryMinGap)) {
+		t.Fatalf("third early recovery at %v", h.v.TCP.recoveryDue())
 	}
 }
 
@@ -321,5 +406,69 @@ func TestWGResetFlowKeepsEarlyRecoveryAcrossBatch(t *testing.T) {
 	h.tcp("ts-nano", health.ClassPath)
 	if !probeSet(h.step(), NetTCP, ReasonRecovery)["wg"] {
 		t.Fatalf("no early probe of wg, next recovery at %v", h.v.TCP.NextRecovery)
+	}
+}
+
+// The same inside the gap: the postponed request survives the running batch.
+func TestWGPostponedRecoveryAcrossBatch(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected = "proxy-welcome"
+	h.v.TCP.LastEarlyRecovery = h.now
+	h.reject("wg")
+	h.step()
+	h.at(30 * time.Second)
+	delete(h.v.KernelRejected, "wg")
+	h.v.ResetFlow("wg", h.now)
+	h.at(31 * time.Second)
+	h.tcp("ts-exit", health.ClassPath)
+	h.tcp("ts-nano", health.ClassPath)
+	if probeSet(h.step(), NetTCP, ReasonRecovery)["wg"] {
+		t.Fatal("early probe inside the gap")
+	}
+	h.at(EarlyRecoveryMinGap)
+	if !probeSet(h.step(), NetTCP, ReasonRecovery)["wg"] {
+		t.Fatalf("no postponed probe of wg, next recovery at %v", h.v.TCP.NextRecovery)
+	}
+}
+
+// A switch to another path below wg keeps the postponed request; one to wg
+// itself drops it.
+func TestWGPostponedRecoveryAcrossSwitch(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected = "proxy-welcome"
+	h.v.TCP.LastEarlyRecovery, h.v.TCP.NextRecovery = h.now, t0.Add(time.Hour)
+	h.at(30 * time.Second)
+	h.v.ResetFlow("wg", h.now)
+	h.at(40 * time.Second)
+	h.v.Apply(Switch{Net: NetTCP, From: "proxy-welcome", To: "ts-exit"}, h.now)
+	if !h.v.TCP.recoveryDue().Equal(t0.Add(EarlyRecoveryMinGap)) {
+		t.Fatalf("recovery at %v", h.v.TCP.recoveryDue())
+	}
+	h.at(EarlyRecoveryMinGap)
+	if !probeSet(h.step(), NetTCP, ReasonRecovery)["wg"] {
+		t.Fatal("no postponed probe of wg")
+	}
+	h.v.TCP.recoverBy(h.now)
+	h.v.Apply(Switch{Net: NetTCP, From: "ts-exit", To: "wg"}, h.now)
+	if !h.v.TCP.recoverAt.IsZero() {
+		t.Fatal("request kept on the first path")
+	}
+}
+
+// In fail-open the next round comes early in the same way.
+func TestWGResetFlowInFailOpen(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected = h.v.Cfg.FailOpen
+	for _, tc := range []struct{ at, next, want time.Duration }{
+		{0, 65 * time.Second, 0},                                  // at once
+		{35 * time.Second, 65 * time.Second, EarlyRecoveryMinGap}, // waits for the gap
+		{40 * time.Second, 50 * time.Second, 50 * time.Second},    // never later than planned
+	} {
+		h.at(tc.at)
+		h.v.TCP.NextFailOpenRound = t0.Add(tc.next)
+		h.v.ResetFlow("wg", h.now)
+		if got := h.v.TCP.NextFailOpenRound.Sub(t0); got != tc.want {
+			t.Fatalf("reset at %v: round at %v, want %v", tc.at, got, tc.want)
+		}
 	}
 }

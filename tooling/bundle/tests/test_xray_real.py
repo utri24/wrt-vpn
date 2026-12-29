@@ -35,6 +35,7 @@ def variants():
     return [
         ("golden", g),
         ("wg", support.wg_spec()),
+        ("wg-carrier", mutated(support.wg_spec(), ("wg.carrier_port", 18443))),
         ("no-xhttp-no-socks", mutated(g, ("hub.xhttp.enabled", False), ("relay.socks", DELETE),
                                       ("paths", {"order": ["proxy-welcome", "ts-nano"]}))),
     ]
