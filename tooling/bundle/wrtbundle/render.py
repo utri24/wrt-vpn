@@ -361,6 +361,45 @@ def render_tailscale(spec):
 
 # --------------------------------------------------------------------- Xray
 
+def port_numbers(obj):
+    """Every port named in a spec or a rendered JSON config: `port` and `*_port` keys (a
+    dest_port may be a range) and `listen: "host:port"`."""
+    used = set()
+    if isinstance(obj, list):
+        for v in obj:
+            used |= port_numbers(v)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == "dest_port":
+                ends = [int(x) for x in v.split("-")]
+                used |= set(range(ends[0], ends[-1] + 1))
+            elif k == "port" or k.endswith("_port"):
+                used.add(v)
+            elif k == "listen" and ":" in v:
+                used.add(int(v.rsplit(":", 1)[1]))
+            else:
+                used |= port_numbers(v)
+    return used
+
+
+def add_wg_carrier(cfg, spec, welcome_address):
+    """The loopback UDP inbound that reaches the hub's WireGuard port through proxy-welcome."""
+    wg = spec["wg"]
+    port = wg["carrier_port"]
+    configs = [cfg, {k: v for k, v in spec.items() if k != "wg"}, {"endpoint_port": wg["endpoint_port"]}]
+    if "tailscale" in spec:
+        configs.append(xray_ts_config())
+    if "dns" in spec:
+        configs.append(dns_config(spec))
+    if "socks" in spec["relay"]:
+        configs.append({"local_port": spec["relay"]["socks"].get("local_port", 1088)})
+    if port in port_numbers(configs):
+        raise BundleError("wg.carrier_port: the port is already used by this bundle or spec")
+    cfg["inbounds"].append({"tag": "wg-carrier-in", "listen": "127.0.0.1", "port": port, "protocol": "dokodemo-door",
+                            "settings": {"address": welcome_address, "port": wg["endpoint_port"], "network": "udp"}})
+    cfg["routing"]["rules"].insert(0, {"type": "field", "inboundTag": ["wg-carrier-in"], "outboundTag": "proxy-welcome"})
+
+
 def xray_config(spec, sec, welcome_address):
     hub = spec["hub"]
     cfg = _json("xray-client.json")
@@ -433,6 +472,8 @@ def xray_config(spec, sec, welcome_address):
         {"tag": "priority-udp", "selector": [udp[0]], "strategy": {"type": "random"}},
         {"tag": "priority-ctl", "selector": ctl, "strategy": {"type": "random"}},
     ]
+    if "carrier_port" in spec.get("wg", {}):
+        add_wg_carrier(cfg, spec, welcome_address)
     return cfg
 
 
@@ -466,7 +507,8 @@ def priority_config(spec):
         del cfg["utri"]
     if "wg" in spec:
         wg = spec["wg"]
-        cfg["wg"] = {k: wg[k] for k in ("address", "peer_public_key", "endpoint_port", "mtu", "table", "pref") if k in wg}
+        cfg["wg"] = {k: wg[k] for k in ("address", "peer_public_key", "endpoint_port", "carrier_port",
+                                  "mtu", "table", "pref") if k in wg}
         cfg["wg"].update({"private_key_file": "/" + WG_KEY_FILE, "endpoint_file": "/etc/wrt-endpoint/address"})
     return cfg
 

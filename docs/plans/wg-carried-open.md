@@ -71,7 +71,9 @@ Other paths carry the traffic meanwhile. Verify, with its WAN check, runs before
 A carried open has 10 s more (7 s for the wait, 3 s for the move) in both deadlines, the writer's own (`OpenBudget`, which includes
 the 5 s cleanup) and the worker's (open, then check). The direct one keeps its budget. The
 grace of a repair stays at 15 s: when a carried open takes longer, confirmation and failover go
-on at the same deadline as today, and `wg` returns by its normal recovery probe.
+on at the same deadline as today, and `wg` returns by a recovery probe. A new flow asks for an
+early one; within 60 s of the last early one it is postponed to the end of that gap (it used
+to be dropped, which left a good second flow unused until the 600 s probe).
 
 W6 now allows two rounds instead of one, because a first open may use the method that does
 not work here: twice (time to the next data probe of the path, at most the 600 s recovery

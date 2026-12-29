@@ -333,7 +333,7 @@ func TestWGAdoption(t *testing.T) {
 	w := startWG(t, opts{}, func(w *wgEnv) {
 		// A tunnel left by an earlier process.
 		tun := wgtun.NewTunnel(wgtun.Options{Config: w.wcfg, Run: w.k, Clock: w.clk, Root: w.k.Root()}, w.k)
-		if _, err := tun.Open(context.Background(), "earlier"); err != nil {
+		if _, err := tun.Open(context.Background(), "earlier", wgtun.Direct); err != nil {
 			t.Fatal(err)
 		}
 	})

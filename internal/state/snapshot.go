@@ -105,6 +105,8 @@ type WG struct {
 	LastReason    string `json:"last_reason,omitempty"`
 	// Level counts the opens the back-off remembers.
 	Level int `json:"level"`
+	// Method made the flow opened at OpenedAt: direct or carried.
+	Method string `json:"method,omitempty"`
 }
 
 // CtlMachine is the telemetry of the priority-ctl rotation machine.

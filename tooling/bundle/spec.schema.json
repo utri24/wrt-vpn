@@ -809,6 +809,11 @@
      "type": "integer",
      "minimum": 1,
      "maximum": 5
+    },
+    "carrier_port": {
+     "type": "integer",
+     "minimum": 1024,
+     "maximum": 19999
     }
    },
    "required": [

@@ -406,6 +406,8 @@ def wg_errors(spec):
         errs.append("wg: needs the hub section")
     if wg.get("table", 7870) < WG_FIRST_TABLE:
         errs.append("wg.table: must be %d or higher" % WG_FIRST_TABLE)
+    if "carrier_port" in wg and wg["endpoint_port"] == 443:
+        errs.append("wg.endpoint_port: must not be 443 with wg.carrier_port (proxy-welcome may refuse UDP to it)")
     # two rules, pref and pref + 1, ahead of the mwan3, Tailscale and ts-exit rules
     limit = MWAN3_FIRST_PRIORITY
     ts = spec.get("tailscale", {})
@@ -516,6 +518,12 @@ def check_semantics(spec):
     if errs:
         raise BundleError("spec is invalid:\n" + "\n".join("  " + e for e in errs))
     services(spec)  # derived list against the dependency table (B6)
+    if "carrier_port" in spec.get("wg", {}):
+        # a path below the selected one gets no data probes
+        order = path_order(spec)
+        if "proxy-welcome" not in order or order.index("proxy-welcome") < order.index("wg"):
+            raise BundleError("spec is invalid:\n  wg.carrier_port: needs proxy-welcome in paths.order, ranked below wg "
+                              "(see wg.position)")
     if "hub" in spec:
         # raises when paths.order names a path the sections cannot provide
         if "ts-nano" in path_order(spec) and "ts_nano_encryption_file" not in spec["hub"]:

@@ -19,6 +19,7 @@ import (
 
 // Deadlines of the tunnel jobs. Check and open include about 1 s of slack
 // over the wgtun budgets: a killed command may outlive its deadline a little.
+// A carried open has wgtun.CarriedExtra more.
 const (
 	// Check, Ensure, Check.
 	wgCheckTimeout = wgtun.CheckBudget + wgtun.EnsureBudget + wgtun.CheckBudget + time.Second
@@ -71,6 +72,7 @@ type wgState struct {
 	port       int
 	opens      int64
 	lastReason string
+	lastMethod wgtun.Method // of the last open
 	wanSig     string
 	wanSeq     uint64 // counts uplink changes; a verify of an older one is void
 	verifySeq  uint64
@@ -84,7 +86,8 @@ type wgState struct {
 func newWGState(cfg *config.Config) *wgState {
 	for _, p := range cfg.Paths {
 		if p.Gate == config.GateWG && cfg.WG != nil {
-			return &wgState{tag: p.Tag, probes: map[string]uint64{}, retired: map[uint64]bool{}}
+			return &wgState{tag: p.Tag, probes: map[string]uint64{}, retired: map[uint64]bool{},
+				policy: planner.WGPolicy{Carrier: cfg.WG.CarrierPort != 0}}
 		}
 	}
 	return nil
@@ -216,6 +219,11 @@ func (l *Loop) wgStartVerify(reason planner.WGReason, now time.Time) {
 func (l *Loop) wgStartOpen(reason planner.WGReason, now time.Time) {
 	w := l.wg
 	w.policy.Started(now)
+	method, timeout := w.policy.Method(), wgOpenTimeout
+	if method == wgtun.Carried {
+		timeout += wgtun.CarriedExtra
+	}
+	w.lastMethod = method
 	w.lastReason = reason.String()
 	if w.status.AddressFile == wgtun.OK {
 		w.attempted = w.status.Address
@@ -223,10 +231,10 @@ func (l *Loop) wgStartOpen(reason planner.WGReason, now time.Time) {
 	l.wgGrace(now)
 	rd, wr := l.d.WGR, l.d.WGW
 	l.wgSubmit(wgOpen, func(ctx context.Context) *wgRes {
-		c, cancel := context.WithTimeout(ctx, wgOpenTimeout)
+		c, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		res := &wgRes{}
-		res.flow, res.openErr = wr.Open(c, reason.String())
+		res.flow, res.openErr = wr.Open(c, reason.String(), method)
 		res.status, _ = rd.Check(c)
 		return res
 	})
@@ -467,6 +475,7 @@ func (l *Loop) wgVerified(r workResult, now time.Time) {
 			w.policy.Hold(now) // the probe could not judge the tunnel
 			return
 		}
+		w.policy.Confirmed()
 	}
 	l.wgStartOpen(reason, now)
 }
@@ -477,6 +486,9 @@ func (l *Loop) wgOpened(res *wgRes, now time.Time) {
 	w := l.wg
 	ok := res.openErr == nil
 	w.policy.Finished(now, ok, errors.Is(res.openErr, wgtun.ErrNoTool))
+	if errors.Is(res.openErr, wgtun.ErrNoHandshake) {
+		w.policy.NoHandshake()
+	}
 	w.opens++
 	port := res.status.ListenPort
 	if ok {
@@ -484,7 +496,7 @@ func (l *Loop) wgOpened(res *wgRes, now time.Time) {
 		w.attempted, w.openedAt, w.passedAt = res.flow.Endpoint.Addr(), res.flow.OpenedAt, time.Time{}
 	}
 	ev := state.Event{Kind: state.KindInfo, Path: w.tag, Reason: "wg-open",
-		Detail: fmt.Sprintf("reason=%s port=%d ok=%v level=%d", w.lastReason, port, ok, w.policy.Level())}
+		Detail: fmt.Sprintf("reason=%s method=%s port=%d ok=%v level=%d", w.lastReason, w.lastMethod, port, ok, w.policy.Level())}
 	if !ok {
 		ev.Kind = state.KindError
 		ev.Detail += " error=" + res.openErr.Error()
@@ -582,6 +594,7 @@ func (l *Loop) wgSnapshot() *state.WG {
 	if !w.openedAt.IsZero() {
 		t := w.openedAt
 		s.OpenedAt = &t
+		s.Method = w.policy.Flow().String()
 	}
 	if w.status.Handshake > 0 {
 		s.HandshakeAgeS = i64(int64(w.status.Handshake.Seconds()))

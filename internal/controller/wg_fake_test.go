@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/utri24/wrt-vpn/internal/clock"
 	"github.com/utri24/wrt-vpn/internal/config"
 	"github.com/utri24/wrt-vpn/internal/wgtun"
 	"github.com/utri24/wrt-vpn/internal/wgtun/wgfake"
@@ -30,10 +31,14 @@ type wgEnv struct {
 	k    *wgfake.Kernel
 	wcfg config.WG
 
-	mu         sync.Mutex
-	hub        netip.Addr
-	frozen     map[int]bool // source ports that pass nothing
-	freezeNew  bool         // every new flow is frozen
+	mu        sync.Mutex
+	hub       netip.Addr
+	frozen    map[int]bool // source ports that pass nothing
+	freezeNew bool         // every new flow is frozen
+	// frozenBy: flows opened by this method pass nothing (F16).
+	frozenBy   map[wgtun.Method]bool
+	methods    []wgtun.Method // of every open
+	wclk       *wgClock
 	wanDown    bool
 	openerFail bool
 	sig        string
@@ -52,11 +57,59 @@ type wgEnv struct {
 
 var wgHub = netip.MustParseAddr("192.0.2.1")
 
+// wgCarrier is a carrier port of the test config.
+const wgCarrier = 19300
+
+// withCarrier configures the carrier.
+func withCarrier(c *config.Config) { c.WG.CarrierPort = wgCarrier }
+
+// wgClock is the tunnel's clock. Its waits end at once and move only its own
+// time (skew, dropped after each open), unless slow: then they are timers of
+// the loop's clock and count as held work until they are stopped.
+type wgClock struct {
+	*clock.Fake
+	skew atomic.Int64
+	slow atomic.Bool
+	held *atomic.Int64
+}
+
+func (c *wgClock) Now() time.Time                  { return c.Fake.Now().Add(time.Duration(c.skew.Load())) }
+func (c *wgClock) Since(t time.Time) time.Duration { return c.Now().Sub(t) }
+
+func (c *wgClock) NewTimer(d time.Duration) clock.Timer {
+	if c.slow.Load() {
+		t := c.Fake.NewTimer(d)
+		c.held.Add(1)
+		return &heldTimer{Timer: t, held: c.held}
+	}
+	c.skew.Add(int64(d))
+	ch := make(chan time.Time, 1)
+	ch <- c.Now()
+	return firedTimer(ch)
+}
+
+type heldTimer struct {
+	clock.Timer
+	held *atomic.Int64
+}
+
+func (t *heldTimer) Stop() bool { t.held.Add(-1); return t.Timer.Stop() }
+
+type firedTimer chan time.Time
+
+func (t firedTimer) C() <-chan time.Time      { return t }
+func (t firedTimer) Reset(time.Duration) bool { return false }
+func (t firedTimer) Stop() bool               { return false }
+
 func (w *wgEnv) flowWorks() bool {
 	port, ep, ok := w.k.Flow()
+	method := wgtun.Direct
+	if w.k.CarriedPort(port) {
+		method = wgtun.Carried
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return ok && !w.wanDown && !w.frozen[port] && ep == netip.AddrPortFrom(w.hub, uint16(w.wcfg.EndpointPort))
+	return ok && !w.wanDown && !w.frozen[port] && !w.frozenBy[method] && ep == netip.AddrPortFrom(w.hub, uint16(w.wcfg.EndpointPort))
 }
 
 func (w *wgEnv) set(f func()) { w.mu.Lock(); f(); w.mu.Unlock() }
@@ -144,10 +197,11 @@ func (s wgSpy) Ensure(ctx context.Context) error {
 	return s.t.Ensure(ctx)
 }
 
-func (s wgSpy) Open(ctx context.Context, reason string) (wgtun.Flow, error) {
+func (s wgSpy) Open(ctx context.Context, reason string, method wgtun.Method) (wgtun.Flow, error) {
 	defer s.w.op(&s.w.openGate)()
-	s.w.set(func() { s.w.writes++ })
-	return s.t.Open(ctx, reason)
+	s.w.set(func() { s.w.writes++; s.w.methods = append(s.w.methods, method) })
+	defer s.w.wclk.skew.Store(0)
+	return s.t.Open(ctx, reason, method)
 }
 
 // settleWG waits for quiescence with tunnel jobs and probes parked at gates.
@@ -175,12 +229,13 @@ func newWGEnv(t *testing.T, o opts, pre func(*wgEnv)) *wgEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &wgEnv{wcfg: wcfg, hub: wgHub, frozen: map[int]bool{}, sig: "a"}
+	w := &wgEnv{wcfg: wcfg, hub: wgHub, frozen: map[int]bool{}, frozenBy: map[wgtun.Method]bool{}, sig: "a"}
 	userCfg := o.cfg
+	var active *config.WG // wcfg with the changes of o.cfg
 	o.cfg = func(c *config.Config) {
 		c.Paths = append([]config.Path{{Tag: "wg", Gate: config.GateWG, UDPProbePort: 19254}}, c.Paths...)
 		cp := wcfg
-		c.WG = &cp
+		c.WG, active = &cp, &cp
 		if userCfg != nil {
 			userCfg(c)
 		}
@@ -198,7 +253,8 @@ func newWGEnv(t *testing.T, o opts, pre func(*wgEnv)) *wgEnv {
 		}
 		w.k = k
 		e.xr.outbounds = append(e.xr.outbounds, "wg")
-		tun := wgtun.NewTunnel(wgtun.Options{Config: wcfg, Run: k, Clock: e.clk, Root: k.Root(), Rand: rng.Intn}, w)
+		w.wclk = &wgClock{Fake: e.clk, held: &w.held}
+		tun := wgtun.NewTunnel(wgtun.Options{Config: *active, Run: k, Clock: w.wclk, Root: k.Root(), Rand: rng.Intn}, w)
 		d.WGR, d.WGW = wgSpy{w, tun}, wgSpy{w, tun}
 		d.WGWAN = func(context.Context, string) error {
 			w.mu.Lock()
