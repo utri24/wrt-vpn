@@ -454,3 +454,21 @@ func TestWGPostponedRecoveryAcrossSwitch(t *testing.T) {
 		t.Fatal("request kept on the first path")
 	}
 }
+
+// In fail-open the next round comes early in the same way.
+func TestWGResetFlowInFailOpen(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected = h.v.Cfg.FailOpen
+	for _, tc := range []struct{ at, next, want time.Duration }{
+		{0, 65 * time.Second, 0},                                  // at once
+		{35 * time.Second, 65 * time.Second, EarlyRecoveryMinGap}, // waits for the gap
+		{40 * time.Second, 50 * time.Second, 50 * time.Second},    // never later than planned
+	} {
+		h.at(tc.at)
+		h.v.TCP.NextFailOpenRound = t0.Add(tc.next)
+		h.v.ResetFlow("wg", h.now)
+		if got := h.v.TCP.NextFailOpenRound.Sub(t0); got != tc.want {
+			t.Fatalf("reset at %v: round at %v, want %v", tc.at, got, tc.want)
+		}
+	}
+}

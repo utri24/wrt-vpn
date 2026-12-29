@@ -280,8 +280,8 @@ func (v *View) ResetFlow(tag string, now time.Time) {
 			at = end
 		}
 		switch {
-		case fo && at.Equal(now):
-			ns.LastEarlyRecovery, ns.NextFailOpenRound = now, now
+		case fo && at.Before(ns.NextFailOpenRound):
+			ns.LastEarlyRecovery, ns.NextFailOpenRound = at, at
 		case !fo && ns.recoverBy(at):
 			ns.LastEarlyRecovery = at
 		}
