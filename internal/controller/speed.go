@@ -113,14 +113,13 @@ func (l *Loop) speedInterval() time.Duration {
 	return sched.Jitter(l.speed.cfg.Interval.D(), l.cfg.Intervals.JitterPct, l.d.Rand)
 }
 
-// speedSampleWAN reads the WAN fingerprint; an unreadable one changes nothing.
+// speedSampleWAN reads the WAN fingerprint. Without one a WAN change would go
+// unnoticed, so nothing is measured (speedAdmissible).
 func (l *Loop) speedSampleWAN() {
 	if l.speed == nil || l.d.WANSig == nil {
 		return
 	}
-	if sig := l.d.WANSig(); sig != "" {
-		l.speed.wan = sig
-	}
+	l.speed.wan = l.d.WANSig()
 }
 
 func (l *Loop) speedFlow() int64 {
@@ -174,7 +173,7 @@ func (l *Loop) speedSync(now time.Time) (a, b string, ok bool) {
 // idleness, the uplink and the budget are checked by the jobs.
 func (l *Loop) speedAdmissible(now time.Time) bool {
 	a, b, ok := l.speedSync(now)
-	if !ok || !l.ready || l.view.TCP.Slow != nil || !l.view.TCPSettled(now) {
+	if !ok || l.speed.wan == "" || !l.ready || l.view.TCP.Slow != nil || !l.view.TCPSettled(now) {
 		return false
 	}
 	if l.wg != nil && (l.wg.job == wgVerify || l.wg.job == wgOpen) {
@@ -205,8 +204,10 @@ func (l *Loop) speedStep(now time.Time) {
 	if l.view.TCP.Slow != nil {
 		return // nothing is measured while a swap is active
 	}
-	l.speedSync(now)
+	_, _, pair := l.speedSync(now)
 	switch {
+	case s.phase != speedIdle && !pair:
+		l.speedEnd("no-pair", now)
 	case s.phase != speedIdle && l.view.TCP.Round != nil:
 		l.speedEnd("round-opened", now)
 	case s.phase == speedWait && !s.busy && !now.Before(s.waitUntil):
@@ -299,21 +300,20 @@ func (l *Loop) speedStartDownload() {
 	iface, up, gen := s.cfg.WANInterface, l.d.Uplink, l.gen.Xray
 	l.speedSubmit(func(ctx context.Context) *speedRes {
 		res := &speedRes{}
-		// The uplink again: the owner's checks took a moment.
+		booked := false
+		if res.day, booked = ledger.charge(l.clk.Now(), charge, budget); !booked {
+			res.skip = "budget"
+			return res
+		}
+		// Right before the start: the uplink again, still the booked day, and
+		// the Xray process whose routes were checked.
 		c, cancel := context.WithTimeout(ctx, speedUplinkTimeout)
 		defer cancel()
 		if !up.Up(c, iface) || c.Err() != nil {
 			res.skip = "uplink"
 			return res
 		}
-		booked := false
-		if res.day, booked = ledger.charge(l.clk.Now(), charge, budget); !booked {
-			res.skip = "budget"
-			return res
-		}
-		// Right before the start: still the booked day, and the Xray process
-		// whose routes were checked.
-		if l.clk.Now().Format(time.DateOnly) > res.day.Day {
+		if l.clk.Now().Format(time.DateOnly) != res.day.Day {
 			res.skip = "midnight"
 			return res
 		}

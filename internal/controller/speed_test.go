@@ -551,8 +551,8 @@ func TestSpeedLedger(t *testing.T) {
 	charge(day, true, 80)
 	charge(day, false, 80)
 	charge(day.Add(time.Second), true, 40) // midnight
-	charge(day, true, 80)                  // the clock went back: no fresh count
-	charge(day, false, 80)
+	charge(day, false, 40)                 // the clock went back: nothing until it catches up
+	charge(day.Add(time.Second), true, 80)
 	if u := g.used(day.Add(48 * time.Hour)); u.Bytes != 0 {
 		t.Fatalf("used %+v", u)
 	}
@@ -627,6 +627,7 @@ func TestSpeedMoved(t *testing.T) {
 func TestSpeedNothingStartsAfterAChange(t *testing.T) {
 	for name, change := range map[string]func(s *speedEnv){
 		"midnight":   func(s *speedEnv) { s.clk.Advance(24 * time.Hour) },
+		"uplink":     func(s *speedEnv) { s.set(func() { s.up = false }) },
 		"generation": func(s *speedEnv) { s.host.SetXrayGen("200:1", nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -653,5 +654,30 @@ func TestSpeedBodyOutsideThePathIsVoid(t *testing.T) {
 	s.runUntil(3*time.Minute, "a comparison", func() bool { return len(s.compares()) > 0 })
 	if d := s.compares()[0].Detail; !strings.Contains(d, "void=not-through-path") {
 		t.Fatalf("event %q", d)
+	}
+}
+
+// Without a WAN fingerprint a WAN change would go unnoticed: no measurement.
+func TestSpeedNeedsAWANFingerprint(t *testing.T) {
+	s := startSpeed(t, opts{}, func(s *speedEnv) { s.sig = "" })
+	s.runGated(3 * time.Minute)
+	if n := len(s.records()); n != 0 {
+		t.Fatalf("downloads %d without a fingerprint", n)
+	}
+	s.set(func() { s.sig = "a" })
+	s.runUntil(3*time.Minute, "a download", func() bool { return len(s.records()) > 0 })
+}
+
+// B becoming unusable while a download runs ends the comparison at once.
+func TestSpeedPairLostDuringDownload(t *testing.T) {
+	s, gate := gated(t)
+	defer close(gate)
+	s.xr.mu.Lock()
+	s.xr.routes["ts-nano"] = "direct"
+	s.xr.mu.Unlock()
+	s.l.Submit(Request{Op: OpSelfcheck})
+	s.runGated(6 * time.Second)
+	if n := s.held.Load(); n != 0 {
+		t.Fatal("download still running without a pair")
 	}
 }

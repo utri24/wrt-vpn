@@ -104,6 +104,9 @@ is installed, online.
 router's own traffic, or single destinations of the paths, to another uplink while the
 wired one is online. Otherwise the downloads could leave over a metered uplink.
 
+The controller must also be able to see WAN changes: `WRT_WAN_DEV` (default `wan`) has to
+name the device of the wired uplink. Where that device does not exist, nothing is measured.
+
 The day's volume is booked in `speed.budget` in the state dir before each download. The
 default state dir is under `/tmp`, so a reboot starts the count again. Shadow and active
 have separate state dirs and count separately.

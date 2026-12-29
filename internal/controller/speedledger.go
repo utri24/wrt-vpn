@@ -62,8 +62,8 @@ func (g speedLedger) used(now time.Time) speedDay {
 
 // charge books n bytes to now's day before a download starts, and reports
 // whether it may. An unreadable ledger is a spent day, and so is a failed
-// write. A record of a later day than now's (the clock went back) stays in
-// force, so a day is never counted from zero twice.
+// write. With a record of a later day than now's (the clock went back) nothing
+// is booked until the clock has caught up: what the earlier day spent is lost.
 func (g speedLedger) charge(now time.Time, n, budget int64) (speedDay, bool) {
 	day := now.Format(time.DateOnly)
 	r, err := g.read()
@@ -71,6 +71,9 @@ func (g speedLedger) charge(now time.Time, n, budget int64) (speedDay, bool) {
 		// Record the day as spent, so that the next day starts afresh.
 		r = speedDay{day, budget}
 		_ = g.write(r)
+		return r, false
+	}
+	if r.Day > day {
 		return r, false
 	}
 	if r.Day < day {
