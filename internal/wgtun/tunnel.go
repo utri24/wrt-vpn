@@ -246,8 +246,9 @@ func (t *Tunnel) move(ctx context.Context, dst netip.AddrPort) error {
 			"endpoint", dst.String(), "allowed-ips", "0.0.0.0/0", "persistent-keepalive", "0"); err != nil {
 			return err
 		}
+		// Names the endpoint again: a reply in between may have moved it.
 		if _, err := t.output(ctx, "wg set keepalive", "wg", "set", dev, "peer", key,
-			"persistent-keepalive", keepalive); err != nil {
+			"endpoint", dst.String(), "persistent-keepalive", keepalive); err != nil {
 			return err
 		}
 		// 12. The endpoint must still be off the loopback a little later.

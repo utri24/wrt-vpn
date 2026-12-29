@@ -36,8 +36,9 @@ steps of [wg-path](wg-path.md), the opener to the hub included, with these diffe
   the kernel refuses to send any routed packet to it.
 - step 10: poll `latest-handshakes` every 250 ms, at most 7 s; else `ErrNoHandshake`.
 - step 11: read the address file again; if it differs from step 1, fail. Then `wg set` gives the
-  peer the hub endpoint, allowed IPs `0.0.0.0/0` and keepalive 0, and a second `wg set` keepalive
-  25; keys and source port stay. The kernel applies the endpoint before the allowed IPs. It sends
+  peer the hub endpoint, allowed IPs `0.0.0.0/0` and keepalive 0, and a second `wg set` the hub
+  endpoint again and keepalive 25 (a reply between the two may have moved the endpoint); keys and
+  source port stay. The kernel applies the endpoint before the allowed IPs. It sends
   a keepalive at once when the interval changes from 0 on a running interface, so the hub learns
   the new address without waiting for user traffic.
 - step 12: 500 ms later read the endpoint back. WireGuard follows the source of any valid packet,

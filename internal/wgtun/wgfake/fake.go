@@ -58,7 +58,8 @@ type Peer struct {
 	AllowedIPs string
 	Keepalive  int
 	Handshake  time.Time
-	replyAt    time.Time // the delayed handshake through the carrier
+	replyAt    time.Time      // the delayed handshake through the carrier
+	late       netip.AddrPort // the carrier the flow just left
 }
 
 // Link is a network interface of the model.
@@ -804,6 +805,7 @@ func (k *Kernel) wg(args []string) (string, error) {
 		if p == nil {
 			return "", errUnknown // never sent for a peer that is not there
 		}
+		k.hubSend(l)
 		return "", k.setKeepalive(l, p, v[2])
 	}
 	for _, pattern := range []string{
@@ -830,6 +832,7 @@ func (k *Kernel) setPeer(v []string, pattern string) error {
 	if err != nil {
 		return err
 	}
+	k.hubSend(l) // it may have sent since the last command
 	p := l.Peers[v[1]]
 	if p == nil {
 		p = &Peer{}
@@ -844,12 +847,17 @@ func (k *Kernel) setPeer(v []string, pattern string) error {
 	if p.AllowedIPs != "" && ep.Addr().IsLoopback() {
 		k.violations = append(k.violations, "W7: routed packets can leave through the carrier")
 	}
-	if allows && k.LateReplies > 0 && carrier.Addr().IsLoopback() {
-		k.LateReplies--
-		p.Endpoint = carrier
+	if allows && carrier.Addr().IsLoopback() {
+		p.late = carrier
 	}
 	if strings.Contains(pattern, "keepalive") {
-		return k.setKeepalive(l, p, v[len(v)-1])
+		if err := k.setKeepalive(l, p, v[len(v)-1]); err != nil {
+			return err
+		}
+	}
+	if k.LateReplies > 0 && p.late.IsValid() && p.Keepalive != 0 { // the move is complete
+		k.LateReplies--
+		p.Endpoint, p.late = p.late, netip.AddrPort{}
 	}
 	return nil
 }

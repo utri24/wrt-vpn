@@ -82,7 +82,7 @@ func TestOpenCommandOrder(t *testing.T) {
 		wgtun.Carried: append(append([]string{set + " endpoint 127.0.0.1:19300 persistent-keepalive 25"}, up...),
 			"wg show wgvpn latest-handshakes",
 			set+" endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 0",
-			set+" persistent-keepalive 25",
+			set+" endpoint 192.0.2.1:51820 persistent-keepalive 25",
 			"wg show wgvpn endpoints"),
 	} {
 		e := newEnv(t)
@@ -219,7 +219,7 @@ func TestCarriedLateReply(t *testing.T) {
 	const set = "wg set wgvpn peer " + wgfake.PeerKey
 	move := []string{
 		set + " endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 0",
-		set + " persistent-keepalive 25",
+		set + " endpoint 192.0.2.1:51820 persistent-keepalive 25",
 		"wg show wgvpn endpoints",
 	}
 	if want := append(slices.Clone(move), move...); !slices.Equal(got[len(got)-6:], want) {
@@ -240,8 +240,9 @@ func TestCarriedLateReply(t *testing.T) {
 	e.clean(t)
 }
 
-// The hub has inner traffic for the old flow: only a packet sent right after
-// the move keeps the endpoint off the carrier.
+// The hub has inner traffic for the old flow, also between the two commands of
+// the move: only a packet sent to the hub with the endpoint set again keeps the
+// flow off the carrier.
 func TestCarriedMoveWithHubTraffic(t *testing.T) {
 	e := newEnv(t)
 	e.k.HubSends = true
