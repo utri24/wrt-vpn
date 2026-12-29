@@ -71,9 +71,9 @@ func (v *View) SpeedPair(now time.Time) (a, b string, ok bool) {
 		p := order[i+1]
 		_, disabled := v.SelfDisabled[p.Tag]
 		_, aDisabled := v.SelfDisabled[a]
-		bad := aDisabled || v.rejected(order[i]) || v.isLastResort(p.Tag) || v.isUtri(p.Tag) || (p.Tailnet && v.DERPRelay) ||
+		bad := aDisabled || v.rejected(order[i]) || v.isLastResort(a) || v.isLastResort(p.Tag) || v.isUtri(p.Tag) || (p.Tailnet && v.DERPRelay) ||
 			disabled || v.rejected(p) || v.misrouted(p, now) ||
-			p.State == health.Failed || p.State == health.Backoff || p.State == health.Unavailable
+			p.State == health.Failed || p.State == health.Backoff && now.Before(p.BackoffUntil) || p.State == health.Unavailable
 		return a, p.Tag, !bad
 	}
 	return a, "", false

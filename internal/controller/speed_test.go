@@ -748,3 +748,16 @@ func TestSpeedBookingLosesTCPConfirmation(t *testing.T) {
 		t.Fatalf("downloads %q, swapped %v", got, s.swapped())
 	}
 }
+
+// A last-resort path is in no pair, above or below.
+func TestSpeedDoesNotSwapAcrossLastResortTier(t *testing.T) {
+	s := startSpeed(t, opts{cfg: func(c *config.Config) {
+		c.LastResort = []string{"proxy-welcome", "utri-ssh"}
+		c.Speed.Interval = config.Duration(5 * time.Minute)
+		c.Speed.Confirm = 1
+	}}, nil)
+	s.runGated(6 * time.Minute)
+	if sw := s.status().Speed.Swap; sw != nil || len(s.records()) != 0 {
+		t.Fatalf("swap %+v, downloads %d", sw, len(s.records()))
+	}
+}

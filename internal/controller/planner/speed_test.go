@@ -215,8 +215,15 @@ func TestSpeedPair(t *testing.T) {
 		"kernel":          {"ts-exit", func(v *View) { v.KernelRejected = map[string]string{"ts-nano": "x"} }, "ts-nano", false},
 		"selfcheck":       {"ts-exit", func(v *View) { v.SelfDisabled["ts-nano"] = "x" }, "ts-nano", false},
 		"failed":          {"ts-nano", func(v *View) { v.TCP.path("proxy-welcome").State = health.Failed }, "proxy-welcome", false},
-		"back-off":        {"ts-nano", func(v *View) { v.TCP.path("proxy-welcome").State = health.Backoff }, "proxy-welcome", false},
-		"leak":            {"ts-nano", func(v *View) { v.TCP.path("proxy-welcome").LeakUntil = t0.Add(time.Minute) }, "proxy-welcome", false},
+		"back-off": {"ts-nano", func(v *View) {
+			p := v.TCP.path("proxy-welcome")
+			p.State, p.BackoffUntil = health.Backoff, t0.Add(time.Second)
+		}, "proxy-welcome", false},
+		"back-off over": {"ts-nano", func(v *View) {
+			p := v.TCP.path("proxy-welcome")
+			p.State, p.BackoffUntil = health.Backoff, t0
+		}, "proxy-welcome", true},
+		"leak": {"ts-nano", func(v *View) { v.TCP.path("proxy-welcome").LeakUntil = t0.Add(time.Minute) }, "proxy-welcome", false},
 	} {
 		h := newH(t)
 		h.v.TCP.Selected = tc.selected
