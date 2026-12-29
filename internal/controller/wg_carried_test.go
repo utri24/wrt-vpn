@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -178,6 +179,61 @@ func TestWGEndpointPushDuringCarriedOpen(t *testing.T) {
 	w.wantOpens(wgtun.Direct, wgtun.Carried, wgtun.Direct)
 	if s := w.status().WG; s.LastReason != "address-change" || s.Method != "direct" {
 		t.Fatalf("wg %+v", s)
+	}
+}
+
+// The hub sends inner traffic all the time: the moved flow still stays.
+func TestWGCarriedWithHubTraffic(t *testing.T) {
+	w := startCarried(t, func(w *wgEnv) { w.k.HubSends, w.frozenBy[wgtun.Direct] = true, true })
+	w.runUntil(2*time.Minute, "a carried flow", w.onWGPath)
+	w.run(5 * time.Minute)
+	w.wantOpens(wgtun.Direct, wgtun.Carried)
+}
+
+// With the direct route dead a carried flow cannot move: the next open is
+// direct again.
+func TestWGDirectRouteDead(t *testing.T) {
+	w := startCarried(t, nil)
+	w.run(120 * time.Second)
+	w.k.HubSends, w.k.DirectDead = true, true
+	w.runUntil(10*time.Minute, "three opens", func() bool { return len(w.opened()) >= 4 })
+	w.wantOpens(wgtun.Direct, wgtun.Carried, wgtun.Direct, wgtun.Carried)
+	var notMoved bool
+	for _, ev := range wgEvents(w.env, "wg-open") {
+		notMoved = notMoved || strings.Contains(ev.Detail, wgtun.ErrNotMoved.Error())
+	}
+	if !notMoved || w.sel("tcp") == "wg" || w.sel("udp") == "wg" {
+		t.Fatalf("not moved %v, tcp %s udp %s", notMoved, w.sel("tcp"), w.sel("udp"))
+	}
+}
+
+// A carried flow found back on the carrier is replaced by a direct one.
+func TestWGLateLoopbackFoundByCheck(t *testing.T) {
+	w := startCarried(t, func(w *wgEnv) { w.frozenBy[wgtun.Direct] = true })
+	w.runUntil(2*time.Minute, "a carried flow", w.onWGPath)
+	w.run(40 * time.Second)
+	w.set(func() { delete(w.frozenBy, wgtun.Direct) })
+	w.k.ToCarrier(netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), wgCarrier))
+	w.runUntil(2*time.Minute, "a direct flow", func() bool { return len(w.opened()) == 3 && w.flowWorks() })
+	w.wantOpens(wgtun.Direct, wgtun.Carried, wgtun.Direct)
+	if s := w.status().WG; s.LastReason != "broken" || s.Method != "direct" {
+		t.Fatalf("wg %+v", s)
+	}
+}
+
+// Once TCP has left a frozen tunnel, UDP follows after one timeout and stays
+// away while the tunnel stays frozen.
+func TestWGUDPFollowsTCPOffFrozenTunnel(t *testing.T) {
+	w := startCarried(t, nil)
+	w.run(120 * time.Second)
+	w.set(func() { w.frozenBy[wgtun.Direct], w.frozenBy[wgtun.Carried] = true, true })
+	w.runUntil(5*time.Minute, "tcp off wg", func() bool { return w.sel("tcp") != "wg" })
+	w.runUntil(30*time.Second, "udp off wg", func() bool { return w.sel("udp") != "wg" })
+	for range 40 * 60 {
+		w.run(time.Second)
+		if w.sel("udp") == "wg" || w.sel("tcp") == "wg" {
+			t.Fatalf("back on the frozen tunnel: tcp %s udp %s", w.sel("tcp"), w.sel("udp"))
+		}
 	}
 }
 

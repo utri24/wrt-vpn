@@ -150,10 +150,23 @@ func (v *View) trigger(ns *NetView, p *health.Path, now time.Time) (RoundKind, b
 		return RoundFlaky, true
 	case have && failStreak >= 1 && health.CountsAsDown(latest) && latest.Gen.Same(v.Gen):
 		return RoundFailover, true
-	case ns.Net == NetUDP && ns.UDPTimeouts >= UDPTimeoutN && v.tcpHealthy():
+	case ns.Net == NetUDP && ns.UDPTimeouts >= v.udpTimeoutN(p.Tag) && v.tcpHealthy():
 		return RoundUDPTimeout, true
 	}
 	return 0, false
+}
+
+// udpTimeoutN is how many UDP timeouts move UDP off tag: one for a wg path
+// that TCP has left and finds down, else UDPTimeoutN.
+func (v *View) udpTimeoutN(tag string) int {
+	if t := v.TCP.path(tag); t != nil && v.TCP.Selected != tag && v.isWG(tag) {
+		latest, have := t.Ledger.Latest()
+		if t.State == health.Failed || t.State == health.Backoff ||
+			have && health.CountsAsDown(latest) && latest.Gen.Same(v.Gen) {
+			return 1
+		}
+	}
+	return UDPTimeoutN
 }
 
 // freshOutage reports a down newest result right after a stable run of passes

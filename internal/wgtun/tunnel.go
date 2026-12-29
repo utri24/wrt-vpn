@@ -206,7 +206,7 @@ func (t *Tunnel) bringUp(ctx context.Context, dst netip.AddrPort, method Method)
 }
 
 // move is steps 10 to 12 of a carried Open: wait for the handshake, then give
-// the peer the hub endpoint and its allowed IPs.
+// the peer the hub endpoint and its allowed IPs, and check that it stays.
 func (t *Tunnel) move(ctx context.Context, dst netip.AddrPort) error {
 	dev, key := t.cfg.Interface, t.cfg.PeerPublicKey
 	// 10. The handshake. The context keeps a slow command inside the window.
@@ -230,8 +230,7 @@ func (t *Tunnel) move(ctx context.Context, dst netip.AddrPort) error {
 			return err
 		}
 	}
-	// 11. The hub, if it is still the one the opener went to. One command: the
-	// kernel applies the endpoint before the allowed IPs.
+	// 11. The hub, if it is still the one the opener went to.
 	addr, err := t.hubAddress()
 	if err != nil {
 		return err
@@ -239,23 +238,33 @@ func (t *Tunnel) move(ctx context.Context, dst netip.AddrPort) error {
 	if addr != dst.Addr() {
 		return errors.New("wgtun: hub address changed during the open")
 	}
-	if _, err := t.output(ctx, "wg set move", "wg", "set", dev, "peer", key,
-		"endpoint", dst.String(), "allowed-ips", "0.0.0.0/0"); err != nil {
-		return err
+	for try := 1; ; try++ {
+		// The kernel applies the endpoint before the allowed IPs. A keepalive
+		// changed from 0 is sent at once, so the hub learns the new address;
+		// until then it answers through the carrier, and the endpoint follows.
+		if _, err := t.output(ctx, "wg set move", "wg", "set", dev, "peer", key,
+			"endpoint", dst.String(), "allowed-ips", "0.0.0.0/0", "persistent-keepalive", "0"); err != nil {
+			return err
+		}
+		if _, err := t.output(ctx, "wg set keepalive", "wg", "set", dev, "peer", key,
+			"persistent-keepalive", keepalive); err != nil {
+			return err
+		}
+		// 12. The endpoint must still be off the loopback a little later.
+		if err := t.sleep(ctx, moveSettle); err != nil {
+			return err
+		}
+		ep, err := t.peerValue(ctx, "endpoints")
+		if err != nil {
+			return err
+		}
+		if a, err := netip.ParseAddrPort(ep); err != nil || !a.Addr().IsLoopback() {
+			return nil
+		}
+		if try == 2 {
+			return ErrNotMoved
+		}
 	}
-	// 12. A late reply through the carrier moves the endpoint back.
-	if err := t.sleep(ctx, moveSettle); err != nil {
-		return err
-	}
-	ep, err := t.peerValue(ctx, "endpoints")
-	if err != nil {
-		return err
-	}
-	if a, err := netip.ParseAddrPort(ep); err == nil && a.Addr().IsLoopback() {
-		_, err = t.output(ctx, "wg set endpoint", "wg", "set", dev, "peer", key, "endpoint", dst.String())
-		return err
-	}
-	return nil
 }
 
 // sleep waits on the injected clock.

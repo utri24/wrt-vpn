@@ -35,12 +35,16 @@ steps of [wg-path](wg-path.md), the opener to the hub included, with these diffe
   kernel start the handshake at once. A peer without allowed IPs can complete a handshake, but
   the kernel refuses to send any routed packet to it.
 - step 10: poll `latest-handshakes` every 250 ms, at most 7 s; else `ErrNoHandshake`.
-- step 11: read the address file again; if it differs from step 1, fail. Then one `wg set`
-  gives the peer the hub endpoint and allowed IPs `0.0.0.0/0`; keys and source port stay. The
-  kernel applies the endpoint before the allowed IPs.
-- step 12: 500 ms later read the endpoint back. WireGuard follows the source of any valid
-  packet, so a late reply through the carrier may have moved it to loopback again: set it once
-  more. A later change of that kind is found by `Check` (`EndpointMatch`) and reopened.
+- step 11: read the address file again; if it differs from step 1, fail. Then `wg set` gives the
+  peer the hub endpoint, allowed IPs `0.0.0.0/0` and keepalive 0, and a second `wg set` keepalive
+  25; keys and source port stay. The kernel applies the endpoint before the allowed IPs. It sends
+  a keepalive at once when the interval changes from 0 on a running interface, so the hub learns
+  the new address without waiting for user traffic.
+- step 12: 500 ms later read the endpoint back. WireGuard follows the source of any valid packet,
+  so a packet through the carrier may have moved it to loopback again: repeat both commands once,
+  wait 500 ms and read again. Still loopback: `ErrNotMoved`, link down like any other failure.
+  A successful open never leaves the keepalive at 0: a failed second command fails the open. A
+  later move to loopback is found by `Check` (`EndpointMatch`) and reopened.
 
 So before the move no user packet can go through the carrier, whatever happens to rules,
 routes, the guard or the controller. A controller killed in between leaves a peer that carries nothing; `Check`
@@ -56,8 +60,10 @@ flow counts as `direct`), and `next`, the method of the next open, starting at `
 
 - a `probe-failure` or `stale-handshake` confirmed by verify: `next` is the other method than
   `flow`;
-- a carried open that ends with `ErrNoHandshake`: `next` is `direct`. A command that fails
-  or stalls during the wait is a local failure, not this one.
+- a carried open that ends with `ErrNoHandshake` or `ErrNotMoved`: `next` is `direct`. A
+  command that fails or stalls during the wait is a local failure, not this one;
+- a later `Check` finds the peer of a live carried flow on a loopback endpoint: `next` is
+  `direct`, once per flow (the reopen has the reason `broken`).
 
 A successful open changes only `flow`. Everything else keeps `next`: local command failures,
 no tools, address changes, uplink changes, `broken`. So a failed `nft` or `ip` never skips a
@@ -69,7 +75,7 @@ Other paths carry the traffic meanwhile. Verify, with its WAN check, runs before
 
 ## Timing
 
-A carried open has 10 s more (7 s for the wait, 3 s for the move) in both deadlines, the writer's own (`OpenBudget`, which includes
+A carried open has 12 s more (7 s for the wait, 5 s for the move) in both deadlines, the writer's own (`OpenBudget`, which includes
 the 5 s cleanup) and the worker's (open, then check). The direct one keeps its budget. The
 grace of a repair stays at 15 s: when a carried open takes longer, confirmation and failover go
 on at the same deadline as today, and `wg` returns by a recovery probe. A new flow asks for an
@@ -87,7 +93,7 @@ address change then opens directly, and if that flow is frozen the carried metho
 ## Changes
 
 - `config`: the key and its validation.
-- `wgtun`: `Writer.Open(ctx, reason, method)`; `ErrNoHandshake`; the longer budget.
+- `wgtun`: `Writer.Open(ctx, reason, method)`; `ErrNoHandshake`, `ErrNotMoved`; the longer budget.
 - `planner.WGPolicy`: `flow` and `next`.
 - `controller`: passes the method, per-method deadline, `method` in the `wg-open` event and in
   `state.json`.
@@ -104,6 +110,8 @@ address change then opens directly, and if that flow is frozen the carried metho
   /24 address; timeout; address change at step 11; every command failing in turn; cancel during
   the wait; a late carrier reply after the move; a
   handshake near the cutoff; a kill at each step, then `Check`, `Ensure` and the next open by either method.
+  The model sends at once on a keepalive changed from 0, and has a hub with inner traffic for the last
+  endpoint it knows and a dead direct route.
 - Policy tables: each change and each keep, an early local failure with the old flow alive, off
   when no carrier port is set.
 - Loop on the fake clock: direct frozen; carried frozen; both frozen (W4 spacing, other paths

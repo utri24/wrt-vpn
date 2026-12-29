@@ -193,7 +193,7 @@ stateDiagram-v2
   Steady --> Steady: burst complete, Switch failback
   Steady --> Failover: first down result, kernel reject, streak
   Steady --> Flaky: failed by ratio
-  Steady --> UDPTimeout: udp, 3 timeouts, TCP healthy
+  Steady --> UDPTimeout: udp, 3 timeouts (wg, 1), TCP healthy
   Failover --> Steady: false-alarm, transport-alive, local
   Failover --> Steady: candidate passed, Switch failover
   Failover --> FailOpen: TCP, all down, X I W ok
@@ -227,7 +227,7 @@ stateDiagram-v2
 | failed, a run of ≥ 2 passes then a down result (a fresh outage, not flakiness) | Failover |
 | failed (by ratio) | Flaky |
 | Newest result down, this generation | Failover |
-| UDP only: 3 consecutive UDP timeouts while TCP is healthy | UDPTimeout |
+| UDP only: 3 consecutive UDP timeouts while TCP is healthy. One is enough on a `wg` path that TCP is not on and finds down (failed, back-off, or newest TCP result down) | UDPTimeout |
 
 ### Failover round
 

@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"math/rand"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,8 @@ import (
 
 // The config with a wg path under the same random faults, plus the tunnel
 // faults F12 to F16, outside changes (address, fingerprint, wg-reopen), a dead
-// WAN, a dead carrier and a missing command. W1 to W7 are read from the tunnel model, the
+// WAN, a dead carrier, a dead direct route, late carrier packets and a missing
+// command. The hub always has inner traffic. W1 to W7 are read from the tunnel model, the
 // openers it was asked to send and what the controller publishes.
 
 // chaosWithWG selects the config of the run (see chaosExecute).
@@ -51,6 +53,7 @@ func (c *chaos) startWG(o opts) {
 	}
 	w := newWGEnv(c.t, o, nil)
 	w.noAssert = true
+	w.k.HubSends = true
 	c.wg = &chaosWG{wgEnv: w}
 	startLoop(c.t, w.env)
 	c.e = w.env
@@ -133,6 +136,18 @@ func chaosWGActions() []chaosAction {
 			c.wg.k.LateReplies++
 			c.logf("a late carrier reply follows the next move")
 		}},
+		{3, "direct dead", func(c *chaos) {
+			w := c.wg
+			w.k.DirectDead = true
+			c.addFault(&fault{name: "tunnel direct route dead", heal: func() {
+				w.k.DirectDead = c.hasFault("tunnel direct route dead")
+			}})
+			c.logf("nothing passes directly to the hub")
+		}},
+		{3, "late packet", func(c *chaos) {
+			c.wg.k.ToCarrier(netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), wgCarrier))
+			c.logf("a late packet through the carrier")
+		}},
 		{3, "F15 rules", func(c *chaos) { c.wg.k.FlushRules(); c.logf("F15 ip rules flushed") }},
 		{3, "F15 link", func(c *chaos) { c.wg.k.DeleteLinks(); c.logf("F15 interface removed") }},
 		{2, "F15 route", func(c *chaos) { c.wg.k.DropRoutes(); c.logf("F15 route removed") }},
@@ -164,7 +179,7 @@ func (c *chaos) healWG() {
 	w := c.wg
 	w.k.FailAt(0, wgfake.Failure{})
 	w.k.MissingTool = ""
-	w.k.CarrierDead, w.k.LateReplies = false, 0
+	w.k.CarrierDead, w.k.DirectDead, w.k.LateReplies = false, false, 0
 	w.set(func() {
 		w.openerFail, w.freezeNew, w.wanDown = false, false, false
 		clear(w.frozenBy)

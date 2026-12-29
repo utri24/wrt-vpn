@@ -193,8 +193,16 @@ func (p *WGPolicy) Confirmed() {
 	}
 }
 
-// NoHandshake records that a carried open got no handshake.
-func (p *WGPolicy) NoHandshake() { p.next = wgtun.Direct }
+// CarryFailed records that a carried open got no handshake or could not move
+// the flow to the hub.
+func (p *WGPolicy) CarryFailed() { p.next = wgtun.Direct }
+
+// Returned records that the live flow went back to the carrier.
+func (p *WGPolicy) Returned() {
+	if p.flow == wgtun.Carried {
+		p.next = wgtun.Direct
+	}
+}
 
 // ToolsPresent forgets a missing command.
 func (p *WGPolicy) ToolsPresent() { p.floor = time.Time{} }
@@ -226,9 +234,11 @@ func (v *View) held(tag string, now time.Time) bool {
 
 // unprobeable: a probe of a rejected wg path would not test the tunnel.
 func (v *View) unprobeable(tag string) bool {
-	if _, bad := v.KernelRejected[tag]; !bad {
-		return false
-	}
+	_, bad := v.KernelRejected[tag]
+	return bad && v.isWG(tag)
+}
+
+func (v *View) isWG(tag string) bool {
 	for _, p := range v.Cfg.Paths {
 		if p.Tag == tag {
 			return p.Gate == config.GateWG

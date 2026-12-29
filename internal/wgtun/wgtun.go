@@ -37,7 +37,7 @@ const (
 	CheckBudget  = 10 * time.Second
 	EnsureBudget = 10 * time.Second
 	OpenBudget   = 15 * time.Second
-	CarriedExtra = 10 * time.Second
+	CarriedExtra = 12 * time.Second
 )
 
 // Method is the way Open brings a flow up.
@@ -77,6 +77,9 @@ var (
 	ErrLinkNotDown = errors.New("wgtun: link could not be taken down")
 	// ErrNoHandshake: a carried Open saw no handshake through the carrier.
 	ErrNoHandshake = errors.New("wgtun: no handshake through the carrier")
+	// ErrNotMoved: after the move of a carried Open the peer's endpoint went
+	// back to the carrier, twice.
+	ErrNotMoved = errors.New("wgtun: the flow stayed on the carrier")
 	// ErrForeignDevice: the configured name belongs to a device that is not
 	// WireGuard. Nothing is changed for it.
 	ErrForeignDevice = errors.New("wgtun: the interface name belongs to a device that is not WireGuard")

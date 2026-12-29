@@ -81,7 +81,8 @@ func TestOpenCommandOrder(t *testing.T) {
 		wgtun.Direct: append([]string{set + " endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 25"}, up...),
 		wgtun.Carried: append(append([]string{set + " endpoint 127.0.0.1:19300 persistent-keepalive 25"}, up...),
 			"wg show wgvpn latest-handshakes",
-			set+" endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0",
+			set+" endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 0",
+			set+" persistent-keepalive 25",
 			"wg show wgvpn endpoints"),
 	} {
 		e := newEnv(t)
@@ -214,8 +215,15 @@ func TestCarriedLateReply(t *testing.T) {
 	e := newEnv(t)
 	e.k.LateReplies = 1
 	got := e.calls(t, func() (wgtun.Flow, error) { return e.openCarried(ctx) })
-	if last := got[len(got)-1]; last != "wg set wgvpn peer "+wgfake.PeerKey+" endpoint 192.0.2.1:51820" {
-		t.Fatalf("last command %q", last)
+	// Both commands of the move once more, then the endpoint again.
+	const set = "wg set wgvpn peer " + wgfake.PeerKey
+	move := []string{
+		set + " endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 0",
+		set + " persistent-keepalive 25",
+		"wg show wgvpn endpoints",
+	}
+	if want := append(slices.Clone(move), move...); !slices.Equal(got[len(got)-6:], want) {
+		t.Fatalf("commands:\n%s", strings.Join(got, "\n"))
 	}
 	if s := e.check(t); !s.Complete() {
 		t.Fatalf("%+v", s)
@@ -230,6 +238,70 @@ func TestCarriedLateReply(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 	e.clean(t)
+}
+
+// The hub has inner traffic for the old flow: only a packet sent right after
+// the move keeps the endpoint off the carrier.
+func TestCarriedMoveWithHubTraffic(t *testing.T) {
+	e := newEnv(t)
+	e.k.HubSends = true
+	if _, err := e.openCarried(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if s := e.check(t); !s.Complete() || s.Endpoint != hubEndpoint {
+			t.Fatalf("status %+v", s)
+		}
+	}
+	if p := e.link().Peers[wgfake.PeerKey]; p.Keepalive != 25 {
+		t.Fatalf("keepalive %d", p.Keepalive)
+	}
+	e.clean(t)
+}
+
+func TestCarriedNotMoved(t *testing.T) {
+	for name, setup := range map[string]func(k *wgfake.Kernel){
+		"dead direct route": func(k *wgfake.Kernel) { k.HubSends, k.DirectDead = true, true },
+		"two late replies":  func(k *wgfake.Kernel) { k.LateReplies = 2 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			setup(e.k)
+			start := e.clk.Now()
+			_, err := e.openCarried(ctx)
+			if !errors.Is(err, wgtun.ErrNotMoved) || e.clk.Since(start) != time.Second || e.link().Up {
+				t.Fatalf("%v after %v, up %v", err, e.clk.Since(start), e.link().Up)
+			}
+			moves := 0
+			for _, c := range e.k.Calls {
+				if strings.Contains(c, "allowed-ips 0.0.0.0/0") {
+					moves++
+				}
+			}
+			if moves != 2 {
+				t.Fatalf("%d moves", moves)
+			}
+			if strings.Contains(err.Error(), "192.0.2.1") || strings.Contains(err.Error(), wgfake.PeerKey) {
+				t.Fatalf("error %q", err)
+			}
+			e.noLeak(t)
+			e.clean(t)
+		})
+	}
+}
+
+// Every command of a move that needs its second try, failing in turn.
+func TestCarriedRepeatedMoveFaults(t *testing.T) {
+	faultRun(t,
+		func(e *env) error {
+			e.k.LateReplies = 1
+			_, err := e.openCarried(ctx)
+			return err
+		},
+		func(t *testing.T, e *env, at, down int, wasUp bool, err error) {
+			e.k.LateReplies = 0
+			openFaultCheck(t, e, at, down, wasUp, err)
+		})
 }
 
 func TestCarriedWithoutCarrier(t *testing.T) {
