@@ -240,12 +240,12 @@ func (c *chaos) checkW4() {
 }
 
 // w5Bound is how long wg may keep traffic after its tunnel stopped being
-// ready: the 15 s (WGGrace) by which a repair may delay its confirmation, plus
-// w5Step, the granularity of the harness, which samples once per second of
+// ready: the confirmation is due ConfirmDelay after the first failure, a repair
+// may delay it by WGGrace, plus w5Step, the granularity of the harness, which samples once per second of
 // fake time.
 const (
 	w5Step  = time.Second
-	w5Bound = planner.WGGrace + w5Step
+	w5Bound = planner.ConfirmDelay + planner.WGGrace + w5Step
 )
 
 // checkW5: an unusable tunnel takes only its own path out. It applies once no
@@ -305,11 +305,12 @@ func (c *chaos) checkW6(healed time.Time, bound time.Duration) {
 		return
 	}
 	for !w.flowWorks() {
-		if c.e.clk.Now().Sub(healed) > bound {
+		left := bound - c.e.clk.Now().Sub(healed)
+		if left <= 0 {
 			c.fail("W6", "no working flow %v after the faults stopped: %+v", bound, c.e.status().WG)
 			return
 		}
-		c.advance(chaosReconcile)
+		c.advance(min(chaosReconcile, left))
 		c.checkAll(c.e.status())
 	}
 }
