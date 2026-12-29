@@ -352,24 +352,24 @@ func TestWGResetFlow(t *testing.T) {
 	h.v.TCP.Selected = "proxy-welcome"
 	h.v.TCP.NextRecovery = t0.Add(time.Hour)
 	h.v.ResetFlow("wg", h.now)
-	if !h.v.TCP.NextRecovery.Equal(t0) {
-		t.Fatalf("recovery at %v", h.v.TCP.NextRecovery)
+	if !h.v.TCP.recoveryDue().Equal(t0) {
+		t.Fatalf("recovery at %v", h.v.TCP.recoveryDue())
 	}
-	h.v.TCP.NextRecovery = t0.Add(time.Hour)
+	h.v.TCP.recoverAt = time.Time{} // consumed by the tick
 	h.at(30 * time.Second)
 	for range 2 { // inside the gap it waits for the end; another one changes nothing
 		h.v.ResetFlow("wg", h.now)
-		if !h.v.TCP.NextRecovery.Equal(t0.Add(EarlyRecoveryMinGap)) {
-			t.Fatalf("second early recovery at %v", h.v.TCP.NextRecovery)
+		if !h.v.TCP.recoveryDue().Equal(t0.Add(EarlyRecoveryMinGap)) {
+			t.Fatalf("second early recovery at %v", h.v.TCP.recoveryDue())
 		}
 		h.at(40 * time.Second)
 	}
 	// The gap counts from the postponed one.
 	h.at(EarlyRecoveryMinGap + 10*time.Second)
-	h.v.TCP.NextRecovery = t0.Add(time.Hour)
+	h.v.TCP.recoverAt = time.Time{}
 	h.v.ResetFlow("wg", h.now)
-	if !h.v.TCP.NextRecovery.Equal(t0.Add(2 * EarlyRecoveryMinGap)) {
-		t.Fatalf("third early recovery at %v", h.v.TCP.NextRecovery)
+	if !h.v.TCP.recoveryDue().Equal(t0.Add(2 * EarlyRecoveryMinGap)) {
+		t.Fatalf("third early recovery at %v", h.v.TCP.recoveryDue())
 	}
 }
 
@@ -428,5 +428,29 @@ func TestWGPostponedRecoveryAcrossBatch(t *testing.T) {
 	h.at(EarlyRecoveryMinGap)
 	if !probeSet(h.step(), NetTCP, ReasonRecovery)["wg"] {
 		t.Fatalf("no postponed probe of wg, next recovery at %v", h.v.TCP.NextRecovery)
+	}
+}
+
+// A switch to another path below wg keeps the postponed request; one to wg
+// itself drops it.
+func TestWGPostponedRecoveryAcrossSwitch(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected = "proxy-welcome"
+	h.v.TCP.LastEarlyRecovery, h.v.TCP.NextRecovery = h.now, t0.Add(time.Hour)
+	h.at(30 * time.Second)
+	h.v.ResetFlow("wg", h.now)
+	h.at(40 * time.Second)
+	h.v.Apply(Switch{Net: NetTCP, From: "proxy-welcome", To: "ts-exit"}, h.now)
+	if !h.v.TCP.recoveryDue().Equal(t0.Add(EarlyRecoveryMinGap)) {
+		t.Fatalf("recovery at %v", h.v.TCP.recoveryDue())
+	}
+	h.at(EarlyRecoveryMinGap)
+	if !probeSet(h.step(), NetTCP, ReasonRecovery)["wg"] {
+		t.Fatal("no postponed probe of wg")
+	}
+	h.v.TCP.recoverBy(h.now)
+	h.v.Apply(Switch{Net: NetTCP, From: "ts-exit", To: "wg"}, h.now)
+	if !h.v.TCP.recoverAt.IsZero() {
+		t.Fatal("request kept on the first path")
 	}
 }

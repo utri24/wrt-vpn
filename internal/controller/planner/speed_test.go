@@ -179,7 +179,7 @@ func TestSpeedSlowRecovery(t *testing.T) {
 	h := newH(t)
 	h.v.TCP.NextRecovery = t0.Add(time.Hour)
 	h.v.SetSlow(Slow{Tag: "ts-exit", Below: "ts-nano"}, t0)
-	if h.v.TCP.NextRecovery != t0 || !h.v.TCP.recoverAt.IsZero() {
+	if h.v.TCP.recoveryDue() != t0 {
 		t.Fatal("B's recovery probe is not due at once")
 	}
 	var probes []string
@@ -193,8 +193,8 @@ func TestSpeedSlowRecovery(t *testing.T) {
 	}
 	// A tick is running: the next one follows it.
 	h.v.EndSlow(t0)
-	if h.v.TCP.recoverAt.IsZero() {
-		t.Fatal("recoverAt not set")
+	if h.v.TCP.recoverAt != t0 {
+		t.Fatal("no tick asked for")
 	}
 }
 

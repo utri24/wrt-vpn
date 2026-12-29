@@ -214,11 +214,8 @@ func (t *Tunnel) move(ctx context.Context, dst netip.AddrPort) error {
 	defer cancel()
 	for end := t.clk.Now().Add(handshakeWait); ; {
 		hs, err := t.peerValue(wctx, "latest-handshakes")
-		if wctx.Err() != nil && ctx.Err() == nil {
-			return ErrNoHandshake
-		}
 		if err != nil {
-			return err
+			return err // a stalled command says nothing about the carrier
 		}
 		if n, err := strconv.ParseInt(hs, 10, 64); err == nil && n > 0 {
 			break

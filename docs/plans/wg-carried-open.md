@@ -56,7 +56,8 @@ flow counts as `direct`), and `next`, the method of the next open, starting at `
 
 - a `probe-failure` or `stale-handshake` confirmed by verify: `next` is the other method than
   `flow`;
-- a carried open that ends with `ErrNoHandshake`: `next` is `direct`.
+- a carried open that ends with `ErrNoHandshake`: `next` is `direct`. A command that fails
+  or stalls during the wait is a local failure, not this one.
 
 A successful open changes only `flow`. Everything else keeps `next`: local command failures,
 no tools, address changes, uplink changes, `broken`. So a failed `nft` or `ip` never skips a

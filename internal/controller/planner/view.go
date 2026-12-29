@@ -102,8 +102,9 @@ type NetView struct {
 	// LastEarlyRecovery is when the DERP-cleared trigger last pulled this
 	// net's recovery tick forward (zero: never); see View.SetPeer.
 	LastEarlyRecovery time.Time
-	// recoverAt: a new tunnel flow or a change of the speed swap asked for a
-	// recovery tick while one was running; the next starts then. Zero: none.
+	// recoverAt is the time from which a new tunnel flow or a change of the
+	// speed swap wants a recovery tick (zero: none). Only the start of a tick
+	// or a switch to the first path consumes it; NextRecovery is apart.
 	recoverAt time.Time
 	// Slow is the active speed swap (TCP only, see speed.go).
 	Slow *Slow
@@ -611,6 +612,9 @@ func (v *View) Apply(a Action, now time.Time) {
 		ns := v.net(a.Net)
 		ns.Inflight[a.Path] = inflight{a.Reason, a.RoundID}
 		if a.Reason == ReasonRecovery {
+			if ns.RecoveryOpen == 0 && !now.Before(ns.recoverAt) {
+				ns.recoverAt = time.Time{}
+			}
 			ns.RecoveryOpen++
 		}
 	case OpenRound:
@@ -658,6 +662,9 @@ func (v *View) Apply(a Action, now time.Time) {
 		ns.DownSince = time.Time{}
 		ns.Selected = a.To
 		ns.newEpoch(now) // drops the round and bursts, resets UDP timeouts
+		if v.rank(ns, a.To) == 0 {
+			ns.recoverAt = time.Time{} // nothing left to recover to
+		}
 		ns.LastSwitch = now
 		ns.FastAfterSwitch = true
 		ns.NextActive = now.Add(v.Cfg.Intervals.Fast.D())
