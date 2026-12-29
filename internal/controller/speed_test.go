@@ -722,3 +722,29 @@ func TestSpeedSlotIsItsOwn(t *testing.T) {
 		t.Fatal("a download adds shared capacity")
 	}
 }
+
+// The confirmation of A lost while its last download is being booked.
+func TestSpeedBookingLosesTCPConfirmation(t *testing.T) {
+	release := make(chan struct{})
+	var bookings atomic.Int64
+	s := startSpeed(t, opts{cfg: func(c *config.Config) { c.Speed.Confirm = 1 }}, func(s *speedEnv) {
+		s.l.speed.ledger.booked = func() {
+			if bookings.Add(1) == 3 {
+				s.held.Add(1)
+				<-release
+				s.held.Add(-1)
+			}
+		}
+	})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	defer free()
+	s.runUntil(2*time.Minute, "third booking held", func() bool { return s.held.Load() == 1 })
+	failRead(s, "priority-tcp")
+	s.runUntil(10*time.Second, "TCP confirmation lost", func() bool { return s.status().Selections.TCP.Actual == "" })
+	free()
+	s.runGated(time.Second)
+	if got := s.paths(); got != "proxy-welcome ts-nano" || s.swapped() {
+		t.Fatalf("downloads %q, swapped %v", got, s.swapped())
+	}
+}

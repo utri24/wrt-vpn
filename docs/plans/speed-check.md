@@ -30,7 +30,7 @@ Through the probe inbound as user `probe-<tag>`: `bytes` (default 4 MB) from `ur
 `bytes` whatever the server sends. The rate counts what arrived after the first 256 KB; reaching the time
 limit is a valid result. An error or less than 256 KB is void.
 
-Before it starts, all of this must hold, checked again for every download
+A comparison starts and goes on only while all of this holds, checked again for every download
 (the uplink, the day and the Xray generation once more right before the start):
 
 - both paths still form the pair, and no TCP round, burst or tunnel repair is open;

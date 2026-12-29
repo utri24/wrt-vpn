@@ -76,7 +76,7 @@ func (p *Prober) Speed(ctx context.Context, spec SpeedSpec) SpeedResult {
 	c, cancel := context.WithTimeout(ctx, SpeedLimit+time.Second)
 	defer cancel()
 	m := &speedMeter{limit: spec.Bytes, now: p.now, stop: cancel}
-	code, err := sr.Stream(c, m, p.curl(), "-sS", "-f", "-N",
+	code, err := sr.Stream(c, m, p.curl(), "-sS", "-f", "-N", "-g",
 		"--noproxy", "", // no exception from the environment
 		"-x", proxyURL(spec.ProxyAddr, spec.User, spec.Password),
 		"--connect-timeout", secs(DefaultConnectTimeout), "-m", secs(SpeedLimit),

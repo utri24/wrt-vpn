@@ -169,8 +169,9 @@ func (l *Loop) speedSync(now time.Time) (a, b string, ok bool) {
 	return a, b, ok
 }
 
-// speedAdmissible checks what the owner knows before a download of the pair;
-// idleness, the uplink and the budget are checked by the jobs.
+// speedAdmissible is the one rule of what the owner knows: a comparison starts
+// and goes on only while all of it holds (speedStep, onSpeed). Idleness, the
+// uplink and the budget are checked by the jobs.
 func (l *Loop) speedAdmissible(now time.Time) bool {
 	a, b, ok := l.speedSync(now)
 	if !ok || l.speed.wan == "" || !l.ready || l.view.TCP.Slow != nil || !l.view.TCPSettled(now) {
@@ -204,12 +205,12 @@ func (l *Loop) speedStep(now time.Time) {
 	if l.view.TCP.Slow != nil {
 		return // nothing is measured while a swap is active
 	}
-	_, _, pair := l.speedSync(now)
+	l.speedSync(now)
 	switch {
-	case s.phase != speedIdle && !pair:
-		l.speedEnd("no-pair", now)
 	case s.phase != speedIdle && l.view.TCP.Round != nil:
 		l.speedEnd("round-opened", now)
+	case s.phase != speedIdle && !l.speedAdmissible(now):
+		l.speedEnd("conditions", now)
 	case s.phase == speedWait && !s.busy && !now.Before(s.waitUntil):
 		s.phase = speedSecond
 		iface, up := s.cfg.WANInterface, l.d.Uplink
@@ -376,6 +377,10 @@ func (l *Loop) onSpeed(r workResult, now time.Time) {
 	if res.seq != s.seq || s.phase == speedIdle {
 		return
 	}
+	if !l.speedAdmissible(now) {
+		l.speedEnd("conditions", now)
+		return
+	}
 	switch s.phase {
 	case speedFirst:
 		if !res.sample.ok {
@@ -394,10 +399,6 @@ func (l *Loop) onSpeed(r workResult, now time.Time) {
 			l.speedEnd("not-idle", now)
 		case !res.up:
 			l.speedEnd("uplink", now)
-		case !l.speedAdmissible(now):
-			if s.phase != speedIdle { // a changed key ended it already
-				l.speedEnd("conditions", now)
-			}
 		default:
 			l.speedStartDownload()
 		}
@@ -421,9 +422,6 @@ func (l *Loop) speedVoid(res *speedRes) string {
 	case (n-res.dl.Bytes)*5 > res.dl.Bytes:
 		return "foreign-traffic"
 	}
-	if _, _, ok := l.view.SpeedPair(l.clk.Now()); !ok {
-		return "no-pair"
-	}
 	return ""
 }
 
@@ -432,11 +430,6 @@ func (l *Loop) speedDownloaded(res *speedRes, now time.Time) {
 	if res.skip != "" {
 		s.downloaded = len(s.rates) > 0
 		l.speedEnd(res.skip, now)
-		return
-	}
-	// Nothing measured under an Xray process that is gone may count.
-	if x, ok := l.readGen(); !ok || x != l.gen.Xray {
-		l.speedEnd("generation", now)
 		return
 	}
 	if why := l.speedVoid(res); why != "" {
