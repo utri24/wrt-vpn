@@ -20,6 +20,7 @@ ALLOWED_PATTERNS = [
     r"^etc/wrt-priority\.json$",
     r"^etc/wrt-priority/@SEG@$",
     r"^etc/wrt-endpoint/@SEG@$",
+    r"^etc/wrt-wg/key$",
     r"^etc/wrt-capture\.conf$",
     r"^etc/wrt-dns\.json$",
     r"^etc/utri-socks\.conf$",

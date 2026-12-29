@@ -29,6 +29,8 @@ python3 "$repo/tooling/bundle/wrt-bundle" build --spec "$repo/tooling/bundle/tes
 	--secrets-dir "$fx/secrets" --out "$fx/golden.tgz" >/dev/null
 python3 "$repo/tooling/bundle/wrt-bundle" build --spec "$repo/tooling/bundle/testdata/spec-lte.json" \
 	--secrets-dir "$fx/secrets" --out "$fx/golden-lte.tgz" >/dev/null
+python3 "$repo/tooling/bundle/wrt-bundle" build --spec "$repo/tooling/bundle/testdata/spec-wg.json" \
+	--secrets-dir "$fx/secrets" --out "$fx/golden-wg.tgz" >/dev/null
 rm -rf "$fx/secrets"
 
 docker run --rm --platform linux/amd64 \

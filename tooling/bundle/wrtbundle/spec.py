@@ -386,6 +386,54 @@ def firewall_rule_errors(spec):
     return errs
 
 
+# firewall mark of the tunnel traffic (internal/wgtun Mark); also its mask
+WG_MARK = 134217728  # 0x8000000
+# the tunnel owns its routing table: the numbers below are left to mwan3 (one per
+# uplink), Tailscale, wrt-capture and the system
+WG_FIRST_TABLE = 1000
+# ip rule priority of wrt-capture
+CAPTURE_PRIORITY = 100
+# first ip rule priority mwan3 uses
+MWAN3_FIRST_PRIORITY = 1001
+
+
+def wg_errors(spec):
+    wg = spec.get("wg")
+    if not wg:
+        return []
+    errs = []
+    if "hub" not in spec:
+        errs.append("wg: needs the hub section")
+    if wg.get("table", 7870) < WG_FIRST_TABLE:
+        errs.append("wg.table: must be %d or higher" % WG_FIRST_TABLE)
+    # two rules, pref and pref + 1, ahead of the mwan3, Tailscale and ts-exit rules
+    limit = MWAN3_FIRST_PRIORITY
+    ts = spec.get("tailscale", {})
+    if "exit_node" in ts:
+        limit = min(limit, ts_exit_values(ts.get("ts_exit", {}))["p_skip"])
+    if wg.get("pref", 900) + 1 >= limit:
+        errs.append("wg.pref: pref and pref + 1 must be below %d" % limit)
+    # the controller refuses a priority that holds another rule, and it owns its table
+    for i, r in enumerate(spec.get("ip_rules", [])):
+        if "priority" not in r:  # the kernel would pick one that depends on the boot order
+            errs.append("ip_rules[%d].priority: required next to the wg section" % i)
+    prefs = {r["priority"] for r in spec.get("ip_rules", []) if "priority" in r}
+    if "exit_node" in ts:
+        v = ts_exit_values(ts.get("ts_exit", {}))
+        prefs |= {v[k] for k in ("p_tailnet", "p_marked", "p_unreach", "p_skip")}
+    if "capture" in spec:
+        prefs.add(CAPTURE_PRIORITY)
+    pref = wg.get("pref", 900)
+    if prefs & {pref, pref + 1}:
+        errs.append("wg.pref: pref or pref + 1 is already used by another rule of this spec")
+    tables = {r["lookup"] for r in spec.get("ip_rules", [])} | {r.get("table") for r in spec.get("lan", {}).get("routes", [])}
+    if wg.get("table", 7870) in tables:
+        errs.append("wg.table: already used by lan.routes or ip_rules")
+    if int(spec.get("mwan3", {}).get("mmx_mask", "0"), 0) & WG_MARK:
+        errs.append("mwan3.mmx_mask: overlaps the mark of the wg path (0x%x)" % WG_MARK)
+    return errs
+
+
 def check_semantics(spec):
     """Cross-field rules the schema cannot express. Messages name fields only."""
     errs = []
@@ -450,6 +498,7 @@ def check_semantics(spec):
     errs += route_errors(spec)
     errs += ip_rule_errors(spec)
     errs += ts_exit_errors(spec)
+    errs += wg_errors(spec)
     errs += mwan3_errors(spec)
     errs += network_namespace_errors(spec)
     errs += metric_errors(spec)
@@ -500,6 +549,11 @@ def path_order(spec):
         raise BundleError("paths.order: duplicate tag")
     if not order:
         raise BundleError("paths.order: no path available (configure hub or relay.socks)")
+    if "wg" in spec:
+        position = spec["wg"].get("position", 1)
+        if position > len(order) + 1:
+            raise BundleError("wg.position: beyond the end of the path order")
+        order = order[:position - 1] + ["wg"] + order[position - 1:]
     return order
 
 
@@ -517,6 +571,7 @@ _VALID = {
     "pin": re.compile(r"[0-9]{4,8}"),
     "word": re.compile(r"[A-Za-z0-9._@%+=-]{1,128}"),
     "encryption": re.compile(r"[A-Za-z0-9._+/=-]{1,2048}"),
+    "wgkey": re.compile(load_schema()["definitions"]["wg_key"]["pattern"]),
 }
 
 
@@ -550,7 +605,7 @@ class Secrets:
             text = raw.decode("ascii")
         except UnicodeDecodeError:
             raise BundleError("%s: secret file must be ASCII text" % field)
-        single = kind in ("short_id", "uuid", "wifikey", "tskey", "hash", "word", "encryption", "pin")
+        single = kind in ("short_id", "uuid", "wifikey", "tskey", "hash", "word", "encryption", "pin", "wgkey")
         value = text.rstrip("\n") if single else text
         if single and ("\n" in value or "\r" in value):
             raise BundleError("%s: must be a single line" % field)

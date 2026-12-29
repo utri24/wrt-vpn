@@ -430,6 +430,15 @@ func (c *Config) Validate() error {
 		if err := c.WG.validate(); err != nil {
 			return err
 		}
+		// UDP must follow TCP off fail_open. A kernel check can reject wg and
+		// ts-exit; without another UDP path only a rejected one would be left.
+		other := false
+		for _, p := range c.Paths {
+			other = other || p.UDPProbePort != 0 && p.Gate != GateWG && p.Tag != "ts-exit"
+		}
+		if !other {
+			return fmt.Errorf("wg: path %q needs another path with udp_probe_port besides ts-exit", wgTag)
+		}
 	}
 
 	// last_resort.

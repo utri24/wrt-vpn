@@ -227,12 +227,17 @@ func TestWGUDPReturnSkipsRejected(t *testing.T) {
 			for _, p := range h.v.UDP.Chain {
 				if p.Tag != "wg" {
 					p.GateRejected("x")
-					h.v.KernelRejected["x"] = ""
 				}
 				p.State = health.Unavailable
 			}
 			if got := h.v.udpReturnTarget(&h.v.UDP, h.now); got != "ts-exit" {
 				t.Fatalf("fallback %s", got)
+			}
+			// Both paths a kernel check can reject: the next one, which the config
+			// guarantees.
+			h.v.KernelRejected["ts-exit"] = "x"
+			if got := h.v.udpReturnTarget(&h.v.UDP, h.now); got != "ts-nano" {
+				t.Fatalf("fallback with ts-exit rejected %s", got)
 			}
 		})
 	}

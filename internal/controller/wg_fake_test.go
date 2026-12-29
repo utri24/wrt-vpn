@@ -46,7 +46,8 @@ type wgEnv struct {
 	openGate   chan struct{} // non-nil: Open blocks on it
 	checkGate  chan struct{} // non-nil: Check blocks on it
 	held       atomic.Int64
-	noAssert   bool // the chaos harness does its own checks
+	noAssert   bool   // the chaos harness does its own checks
+	after      func() // called after every second of run
 }
 
 var wgHub = netip.MustParseAddr("192.0.2.1")
@@ -86,6 +87,9 @@ func (w *wgEnv) run(d time.Duration) {
 			w.k.Touch()
 		}
 		w.advance(time.Second)
+		if w.after != nil {
+			w.after()
+		}
 	}
 }
 

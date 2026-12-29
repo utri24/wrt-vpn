@@ -95,7 +95,7 @@ Allowed member paths (the apply script refuses anything else): `/etc/config/*`,
 `/etc/dropbear/authorized_keys`, `/etc/dropbear/dropbear_*_host_key` (identity carry-over
 only), `/etc/ssh/utri-control/*`, `/etc/ssh/wrt-utri-socks/*`, `/etc/xray/*`,
 `/etc/xray-ts/*`, `/etc/wrt-priority.json`, `/etc/wrt-priority/*`, `/etc/wrt-endpoint/*`,
-`/etc/wrt-capture.conf`, `/etc/wrt-dns.json`, `/etc/utri-socks.conf`,
+`/etc/wrt-wg/key`, `/etc/wrt-capture.conf`, `/etc/wrt-dns.json`, `/etc/utri-socks.conf`,
 `/etc/wrt-ts-exit.conf`, `/etc/wrt-linkmon.conf`, `/etc/mwan3.user`, `/etc/nftables.d/*.nft`,
 `/etc/tailscale/*` (identity carry-over or the auth key file), `/etc/crontabs/root`,
 `/etc/wrt-vpn/enabled-services`, `/etc/wrt-vpn/bundle-info`,

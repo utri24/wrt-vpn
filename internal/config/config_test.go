@@ -285,6 +285,16 @@ func TestBundleGoldenLoads(t *testing.T) {
 	}
 }
 
+func TestBundleWGGoldenLoads(t *testing.T) {
+	c, err := Load(filepath.Join("..", "..", "tooling", "bundle", "testdata", "golden-wg", "files", "etc", "wrt-priority.json"))
+	if err != nil {
+		t.Fatalf("golden wg bundle config does not load: %v", err)
+	}
+	if c.WG == nil || c.Paths[0].Gate != GateWG || c.TCPChain()[0] != "wg" {
+		t.Fatalf("unexpected wg config: %+v %+v", c.WG, c.Paths)
+	}
+}
+
 const wgKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 
 func wgConfig(path, section string) string {
@@ -364,5 +374,22 @@ func TestWGValidation(t *testing.T) {
 		if _, err := Parse([]byte(c.cfg)); err == nil || !strings.Contains(err.Error(), c.field) {
 			t.Errorf("%s: err %v, want %q", c.name, err, c.field)
 		}
+	}
+}
+
+// UDP needs a path no kernel check can reject.
+func TestWGNeedsAnotherUDPPath(t *testing.T) {
+	c, err := Parse([]byte(wgConfig(wgPath, wgSection)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Paths = []Path{c.Paths[0], {Tag: "ts-exit", UDPProbePort: 19252}, {Tag: "vision", UDPProbePort: 19250}}
+	c.LastResort, c.CtlRotation = nil, []string{"vision"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("with vision: %v", err)
+	}
+	c.Paths, c.CtlRotation = c.Paths[:2], []string{c.FailOpen}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "udp_probe_port besides ts-exit") {
+		t.Fatalf("only wg and ts-exit: %v", err)
 	}
 }

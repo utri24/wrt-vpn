@@ -46,6 +46,11 @@ shadow mode read-only by type:
 - `Writer.Open(ctx, reason) (Flow, error)` and `Writer.Ensure(ctx) error`
   (re-adds missing guard, rules and route; does not touch the flow).
 
+A device under the configured name that is not WireGuard (no
+`DEVTYPE=wireguard` in `/sys/class/net/<name>/uevent`) is never written: `Open`
+and `Ensure` change nothing at all, the guard and rules included, and `Check`
+reports the interface as missing.
+
 `Open`, in this order. An error in steps 1-3 leaves the link as it was; an error
 from step 4 on ends with the link down. That cleanup has its own 5 s context, reads
 the link state back, and reports a link it could not take down:
@@ -159,7 +164,8 @@ controller exits.
 Only `address`, `peer_public_key` and `endpoint_port` lack defaults. Gate `wg`
 and the section require each other; at most one such path. MTU 1280-1420: 1420
 fits IPv4 PPPoE (1492 - 60), LTE may need less. `wg` may not be in
-`ctl_rotation`.
+`ctl_rotation`. The config needs one more UDP path besides `wg` and `ts-exit`, so that
+UDP always has a path no kernel check can reject.
 
 New control request and CLI command `wg-reopen`, for `/etc/mwan3.user`.
 `state.json` gets an optional `wg` object: state, port, opened_at,
@@ -182,3 +188,7 @@ handshake_age_s, opens, last_reason, level. No keys and no hub address.
 ## Rollout (after separate approval, not in this PR)
 
 Hub service, image packages, bundle support, then lab shadow, then lab active.
+
+Image packages (`kmod-wireguard`, `wireguard-tools`) and bundle support (the `wg`
+spec section, [tooling/bundle](../../tooling/bundle/README.md)) are in the tree; no
+image with them has been released.

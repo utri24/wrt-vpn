@@ -38,6 +38,9 @@ kmod-nft-tproxy
 kmod-ppp
 kmod-pppoe
 kmod-tun
+# WireGuard path of the controller (docs/plans/wg-path.md)
+kmod-wireguard
+wireguard-tools
 kmod-usb-ledtrig-usbport
 kmod-usb-net-qmi-wwan
 kmod-usb-serial-option

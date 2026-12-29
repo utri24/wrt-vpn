@@ -908,6 +908,10 @@ func chaosExecute(t *testing.T, seed int64, steps int, skip map[int]bool, stopOn
 	c.applyPaths()
 	c.healWG()
 	healed := e.clk.Now()
+	var w6 time.Duration
+	if c.wg != nil {
+		w6 = c.w6Bound(e.status())
+	}
 	c.logf("final heal; 120 s of recovery")
 	// L1 (exact): from three reconcile periods (15 s) after the heal and at EVERY
 	// later reconcile boundary up to 60 s, the real override of each net equals the
@@ -943,7 +947,7 @@ func chaosExecute(t *testing.T, seed int64, steps int, skip map[int]bool, stopOn
 		}
 	}
 	c.checkL1(e.status())
-	c.checkW6(healed)
+	c.checkW6(healed, w6)
 	c.checkE1()
 	// Exercise one sustained refusal episode and its rearming in the fault run.
 	cursor := c.evSeq
