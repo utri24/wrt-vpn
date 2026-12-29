@@ -70,6 +70,7 @@ type wgState struct {
 	openedAt   time.Time
 	passedAt   time.Time // last passing verify probe
 	port       int
+	flowPort   int // of the last successful open; 0 once found on the carrier
 	opens      int64
 	lastReason string
 	lastMethod wgtun.Method // of the last open
@@ -413,6 +414,12 @@ func (l *Loop) wgStatus(st wgtun.Status, now time.Time) {
 	if l.d.WGW == nil {
 		return
 	}
+	// The live flow is back on the loopback: evidence against the method that
+	// made it, once.
+	if w.flowPort != 0 && st.ListenPort == w.flowPort && st.Endpoint.Addr().IsLoopback() {
+		w.flowPort = 0
+		w.policy.Returned()
+	}
 	switch {
 	case first && w.ready && st.Handshake > 0 && st.Handshake < planner.WGAdoptBelow:
 		w.openedAt, w.attempted = now.Add(-st.Handshake), st.Address
@@ -486,13 +493,13 @@ func (l *Loop) wgOpened(res *wgRes, now time.Time) {
 	w := l.wg
 	ok := res.openErr == nil
 	w.policy.Finished(now, ok, errors.Is(res.openErr, wgtun.ErrNoTool))
-	if errors.Is(res.openErr, wgtun.ErrNoHandshake) {
-		w.policy.NoHandshake()
+	if errors.Is(res.openErr, wgtun.ErrNoHandshake) || errors.Is(res.openErr, wgtun.ErrNotMoved) {
+		w.policy.CarryFailed()
 	}
 	w.opens++
 	port := res.status.ListenPort
 	if ok {
-		port = res.flow.Port
+		port, w.flowPort = res.flow.Port, res.flow.Port
 		w.attempted, w.openedAt, w.passedAt = res.flow.Endpoint.Addr(), res.flow.OpenedAt, time.Time{}
 	}
 	ev := state.Event{Kind: state.KindInfo, Path: w.tag, Reason: "wg-open",

@@ -58,7 +58,8 @@ type Peer struct {
 	AllowedIPs string
 	Keepalive  int
 	Handshake  time.Time
-	replyAt    time.Time // the delayed handshake through the carrier
+	replyAt    time.Time      // the delayed handshake through the carrier
+	late       netip.AddrPort // the carrier the flow just left
 }
 
 // Link is a network interface of the model.
@@ -103,6 +104,11 @@ type Kernel struct {
 	// LateReplies is how many of the next moves to the hub are followed by a
 	// late reply through the carrier, which takes the endpoint back.
 	LateReplies int
+	// HubSends: the hub has inner traffic. It goes to the endpoint the hub last
+	// got a packet from, and the peer's endpoint follows it. DirectDead:
+	// nothing passes between the router and the hub except through the carrier.
+	HubSends   bool
+	DirectDead bool
 	// MissingTool names a command that is not installed.
 	MissingTool string
 	// Calls logs every command and opener, Packets every datagram.
@@ -121,6 +127,8 @@ type Kernel struct {
 	violations []string
 	busyPorts  []int
 	carried    map[int]bool // source ports that sent to the carrier
+	// hubKnows is where the hub last got a packet of a source port from.
+	hubKnows map[int]netip.AddrPort
 }
 
 // Config writes an address file under dir and returns a matching wg section
@@ -141,7 +149,7 @@ func Config(dir string) (config.WG, error) {
 func New(root string, clk clock.Clock) (*Kernel, error) {
 	k := &Kernel{
 		Links: map[string]*Link{}, Routes: map[string]string{"main": WAN},
-		HubAnswers: true, root: root, clk: clk, carried: map[int]bool{},
+		HubAnswers: true, root: root, clk: clk, carried: map[int]bool{}, hubKnows: map[int]netip.AddrPort{},
 	}
 	for _, d := range []string{"proc/net", "proc/sys/net/ipv4/conf", "sys/module/wireguard"} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
@@ -343,9 +351,41 @@ func (k *Kernel) emit(l *Link) {
 			if p.replyAt.IsZero() {
 				p.replyAt = k.clk.Now().Add(k.CarrierDelay)
 			}
+			if !k.CarrierDead && k.HubAnswers {
+				k.hubKnows[l.Port] = p.Endpoint
+			}
 			k.reply(p)
-		case k.HubAnswers:
+		case k.HubAnswers && !k.DirectDead:
+			k.hubKnows[l.Port] = p.Endpoint
 			p.Handshake = k.clk.Now()
+		}
+	}
+}
+
+// hubSend is inner traffic from the hub on an up link.
+func (k *Kernel) hubSend(l *Link) {
+	if !k.HubSends || !l.Up {
+		return
+	}
+	ep := k.hubKnows[l.Port]
+	if loop := ep.Addr().IsLoopback(); !ep.IsValid() || loop && k.CarrierDead || !loop && k.DirectDead {
+		return
+	}
+	for _, p := range l.Peers {
+		p.Endpoint = ep
+	}
+}
+
+// ToCarrier is a late packet through the carrier: the endpoint of a flow that
+// was opened through it goes back.
+func (k *Kernel) ToCarrier(carrier netip.AddrPort) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, l := range k.Links {
+		if l.Up && k.carried[l.Port] {
+			for _, p := range l.Peers {
+				p.Endpoint = carrier
+			}
 		}
 	}
 }
@@ -710,6 +750,9 @@ func (k *Kernel) wg(args []string) (string, error) {
 		default:
 			return "", errUnknown // dump, private-key: never used
 		}
+		if v[1] == "endpoints" {
+			k.hubSend(l)
+		}
 		var out strings.Builder
 		for key, p := range l.Peers {
 			switch v[1] {
@@ -753,6 +796,18 @@ func (k *Kernel) wg(args []string) (string, error) {
 		delete(l.Peers, v[1])
 		return "", nil
 	}
+	if v, ok := match(args, "set * peer * persistent-keepalive *"); ok {
+		l, err := k.wgLink(v[0])
+		if err != nil {
+			return "", err
+		}
+		p := l.Peers[v[1]]
+		if p == nil {
+			return "", errUnknown // never sent for a peer that is not there
+		}
+		k.hubSend(l)
+		return "", k.setKeepalive(l, p, v[2])
+	}
 	for _, pattern := range []string{
 		"set * peer * endpoint * allowed-ips 0.0.0.0/0 persistent-keepalive *",
 		"set * peer * endpoint * persistent-keepalive *",
@@ -777,6 +832,7 @@ func (k *Kernel) setPeer(v []string, pattern string) error {
 	if err != nil {
 		return err
 	}
+	k.hubSend(l) // it may have sent since the last command
 	p := l.Peers[v[1]]
 	if p == nil {
 		p = &Peer{}
@@ -784,22 +840,38 @@ func (k *Kernel) setPeer(v []string, pattern string) error {
 	}
 	carrier := p.Endpoint
 	p.Endpoint = ep
-	allows := strings.Contains(pattern, "allowed-ips")
-	if allows {
+	if strings.Contains(pattern, "allowed-ips") {
 		p.AllowedIPs = "0.0.0.0/0"
-	}
-	if strings.Contains(pattern, "keepalive") {
-		if p.Keepalive, err = strconv.Atoi(v[len(v)-1]); err != nil {
-			return err
-		}
 	}
 	if p.AllowedIPs != "" && ep.Addr().IsLoopback() {
 		k.violations = append(k.violations, "W7: routed packets can leave through the carrier")
 	}
-	k.emit(l)
-	if allows && k.LateReplies > 0 && carrier.Addr().IsLoopback() {
+	if carrier.Addr().IsLoopback() && !ep.Addr().IsLoopback() {
+		p.late = carrier
+	}
+	if strings.Contains(pattern, "keepalive") {
+		if err := k.setKeepalive(l, p, v[len(v)-1]); err != nil {
+			return err
+		}
+	}
+	if k.LateReplies > 0 && p.late.IsValid() && p.Keepalive != 0 { // the move is complete
 		k.LateReplies--
-		p.Endpoint = carrier
+		p.Endpoint, p.late = p.late, netip.AddrPort{}
+	}
+	return nil
+}
+
+// setKeepalive: as in the kernel, only an interval changed from 0 sends
+// something at once; a new endpoint alone sends nothing.
+func (k *Kernel) setKeepalive(l *Link, p *Peer, s string) error {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return err
+	}
+	old := p.Keepalive
+	p.Keepalive = n
+	if old == 0 && n != 0 {
+		k.emit(l)
 	}
 	return nil
 }

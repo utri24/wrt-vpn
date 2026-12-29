@@ -32,7 +32,8 @@ const (
 const (
 	// ConfirmDelay is the delay of the confirmation probe after the first failure.
 	ConfirmDelay = 15 * time.Second
-	// UDPTimeoutN consecutive UDP timeouts open a UDP candidate round.
+	// UDPTimeoutN consecutive UDP timeouts open a UDP candidate round (see
+	// View.udpTimeoutN for the one exception).
 	UDPTimeoutN = 3
 	// UDPTimeoutReason is the Observation.Reason of a UDP timeout.
 	UDPTimeoutReason = "udp-timeout"

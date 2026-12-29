@@ -141,6 +141,8 @@ func TestWGMethod(t *testing.T) {
 		"broken":                          {[]string{"confirm", "start", "ok", "broken", "start", "fail"}, c, c},
 		"passed probe":                    {[]string{"start", "ok", "pass"}, d, d},
 		"hold":                            {[]string{"confirm", "hold"}, c, d},
+		"carried flow back on carrier":    {[]string{"confirm", "start", "ok", "returned"}, d, c},
+		"direct flow on the carrier":      {[]string{"start", "ok", "confirm", "returned"}, c, d},
 	}
 	for name, tc := range cases {
 		for _, carrier := range []bool{true, false} {
@@ -160,8 +162,10 @@ func TestWGMethod(t *testing.T) {
 					p.ToolsPresent()
 				case "confirm":
 					p.Confirmed()
+				case "returned":
+					p.Returned()
 				case "nohandshake":
-					p.NoHandshake()
+					p.CarryFailed()
 				case "address":
 					p.Raise(WGAddressChange, now)
 				case "uplink":
@@ -470,5 +474,116 @@ func TestWGResetFlowInFailOpen(t *testing.T) {
 		if got := h.v.TCP.NextFailOpenRound.Sub(t0); got != tc.want {
 			t.Fatalf("reset at %v: round at %v, want %v", tc.at, got, tc.want)
 		}
+	}
+}
+
+// One UDP timeout moves UDP off a wg path that TCP has left and finds down;
+// otherwise it takes UDPTimeoutN.
+func TestWGUDPTimeoutThreshold(t *testing.T) {
+	down := func(class health.Class) func(h *hh) {
+		return func(h *hh) { h.tcp("wg", class) }
+	}
+	state := func(s health.State) func(h *hh) {
+		return func(h *hh) { h.v.TCP.path("wg").State = s }
+	}
+	cases := map[string]struct {
+		onWG bool // TCP is still on wg
+		tcp  func(h *hh)
+		want int
+	}{
+		"failed, no result":   {false, state(health.Failed), UDPTimeoutN},
+		"back-off, no result": {false, state(health.Backoff), UDPTimeoutN},
+		"newest is down":      {false, down(health.ClassPath), 1},
+		"newest is unknown":   {false, down(health.ClassUnknown), 1},
+		"newest is ok":        {false, down(health.ClassOK), UDPTimeoutN},
+		"newest is target":    {false, down(health.ClassTarget), UDPTimeoutN},
+		"failed, then alive":  {false, func(h *hh) { h.tcp("wg", health.ClassTarget); h.v.TCP.path("wg").State = health.Failed }, UDPTimeoutN},
+		"failed, then local":  {false, func(h *hh) { h.tcp("wg", health.ClassPath); h.tcp("wg", health.ClassLocal) }, UDPTimeoutN},
+		"no evidence":         {false, func(*hh) {}, UDPTimeoutN},
+		"old generation":      {false, func(h *hh) { h.tcp("wg", health.ClassPath); h.v.Gen.Xray = "101" }, UDPTimeoutN},
+		"tcp healthy on wg":   {true, down(health.ClassOK), UDPTimeoutN},
+		"tcp down, still on":  {true, down(health.ClassPath), 0},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newWG(t)
+			if !tc.onWG {
+				h.v.TCP.Selected = "ts-exit"
+			}
+			tc.tcp(h)
+			got := 0
+			for n := 1; n <= UDPTimeoutN && got == 0; n++ {
+				h.obs(NetUDP, "wg", health.ClassUnknown, UDPTimeoutReason)
+				for _, o := range of[OpenRound](h.step()) {
+					if o.Net == NetUDP && o.Kind == RoundUDPTimeout {
+						got = n
+					}
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("round after %d timeouts, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// Another path keeps its threshold, whatever TCP found about it.
+func TestWGUDPTimeoutThresholdOtherPath(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected, h.v.UDP.Selected = "ts-nano", "ts-exit"
+	h.v.TCP.path("ts-exit").State = health.Failed
+	h.obs(NetUDP, "ts-exit", health.ClassUnknown, UDPTimeoutReason)
+	for _, o := range of[OpenRound](h.step()) {
+		if o.Net == NetUDP {
+			t.Fatalf("round %+v", o)
+		}
+	}
+}
+
+// After UDP left on one timeout it returns only by a whole burst.
+func TestWGUDPReturnsByBurstOnly(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected = "ts-exit"
+	h.tcp("wg", health.ClassPath)
+	h.obs(NetUDP, "wg", health.ClassUnknown, UDPTimeoutReason)
+	h.step()
+	h.obs(NetUDP, "ts-exit", health.ClassOK, "")
+	if s := switches(h.step(), NetUDP); len(s) != 1 || s[0].To != "ts-exit" {
+		t.Fatalf("switches %v", s)
+	}
+	passes := 0
+	for i := 1; i <= 100 && h.v.UDP.Selected != "wg"; i++ {
+		h.at(time.Duration(i) * 15 * time.Second)
+		for _, p := range of[ProbeAction](h.step()) {
+			if p.Net == NetUDP && p.Path == "wg" {
+				h.obs(NetUDP, "wg", health.ClassOK, "")
+				passes++
+			} else {
+				h.obs(p.Net, p.Path, health.ClassOK, "")
+			}
+		}
+		h.step()
+	}
+	if h.v.UDP.Selected != "wg" || passes != h.v.Cfg.FailbackBurst {
+		t.Fatalf("udp on %s after %d passes", h.v.UDP.Selected, passes)
+	}
+}
+
+// A new flow cancels the UDP round its predecessor opened: a candidate's late
+// pass does not move UDP off it.
+func TestWGResetFlowCancelsUDPRound(t *testing.T) {
+	h := newWG(t)
+	h.v.TCP.Selected = "ts-exit"
+	h.tcp("wg", health.ClassPath)
+	h.obs(NetUDP, "wg", health.ClassUnknown, UDPTimeoutReason)
+	h.step()
+	if r := h.v.UDP.Round; r == nil || r.Kind != RoundUDPTimeout {
+		t.Fatalf("round %+v", r)
+	}
+	h.at(time.Second)
+	h.v.ResetFlow("wg", h.now)
+	h.obs(NetUDP, "ts-exit", health.ClassOK, "")
+	if s := switches(h.step(), NetUDP); len(s) != 0 || h.v.UDP.Selected != "wg" {
+		t.Fatalf("switches %v", s)
 	}
 }

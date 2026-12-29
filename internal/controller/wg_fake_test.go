@@ -109,7 +109,7 @@ func (w *wgEnv) flowWorks() bool {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return ok && !w.wanDown && !w.frozen[port] && !w.frozenBy[method] && ep == netip.AddrPortFrom(w.hub, uint16(w.wcfg.EndpointPort))
+	return ok && !w.wanDown && !w.k.DirectDead && !w.frozen[port] && !w.frozenBy[method] && ep == netip.AddrPortFrom(w.hub, uint16(w.wcfg.EndpointPort))
 }
 
 func (w *wgEnv) set(f func()) { w.mu.Lock(); f(); w.mu.Unlock() }
