@@ -393,3 +393,37 @@ func TestWGNeedsAnotherUDPPath(t *testing.T) {
 		t.Fatalf("only wg and ts-exit: %v", err)
 	}
 }
+
+func TestSpeedSection(t *testing.T) {
+	base := `"fail_open":"direct","ctl_rotation":["a"],"paths":[{"tag":"a","udp_probe_port":19200}],"targets":["https://example.com/"]`
+	c, err := Parse([]byte(`{` + base + `}`))
+	if err != nil || c.Speed != nil {
+		t.Fatalf("no section: %v %+v", err, c.Speed)
+	}
+	c, err = Parse([]byte(`{` + base + `,"speed":{"url":"https://example.com/f"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Speed{URL: "https://example.com/f", Bytes: 4 << 20, Interval: Duration(30 * time.Minute), SlowMbit: 5, Ratio: 2,
+		Confirm: 3, Hold: Duration(time.Hour), DailyMB: 300, WANInterface: "wan"}
+	if *c.Speed != want {
+		t.Fatalf("defaults %+v", *c.Speed)
+	}
+	// 13 MB hold three downloads of 4 MB plus 5 %, 12 MB do not.
+	for body, ok := range map[string]bool{
+		`"daily_mb":13`: true, `"daily_mb":12`: false, `"ratio":1.5`: true, `"ratio":3`: true, `"ratio":1`: false,
+		`"ratio":0.5`: false, `"bytes":1000`: false, `"bytes":100000000`: false, `"interval":60`: false,
+		`"hold":90000`: false, `"slow_mbit":-1`: false, `"confirm":-1`: false, `"wan_interface":"a b"`: false,
+		`"wan_interface":"wwan"`: true, `"other":1`: false,
+	} {
+		_, err := Parse([]byte(`{` + base + `,"speed":{"url":"https://example.com/f",` + body + `}}`))
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+	for _, u := range []string{``, `http://example.com/f`, `https://`, `https://u:p@example.com/f`} {
+		if _, err := Parse([]byte(`{` + base + `,"speed":{"url":"` + u + `"}}`)); err == nil {
+			t.Errorf("url %q accepted", u)
+		}
+	}
+}

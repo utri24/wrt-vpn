@@ -147,8 +147,9 @@ type Loop struct {
 	memInflight bool
 	curlRunning int // running TCP probes (each is one curl child)
 
-	wg       *wgState // nil without a wg path
-	probeSeq uint64   // identifies each probe dispatch
+	wg       *wgState    // nil without a wg path
+	speed    *speedState // nil without the throughput check
+	probeSeq uint64      // identifies each probe dispatch
 }
 
 // New builds a Loop. In shadow mode d.XrayW is ignored (forced nil) and a
@@ -184,6 +185,7 @@ func New(d Deps, cfg *config.Config, mode Mode) *Loop {
 	l.ctl, l.ctlErr = planner.NewCtl(cfg, cfg.Intervals.CtlDwell.D(), cfg.Intervals.CtlRestartAfter.D())
 	l.restartPol = planner.NewRestartPolicy(cfg.Intervals.ReconnectMinGap.D())
 	l.wg = newWGState(cfg)
+	l.speed = newSpeedState(cfg, d)
 	return l
 }
 
@@ -247,6 +249,7 @@ func (l *Loop) start(ctx context.Context) {
 	l.sched.Add("reconcile", now, nil)
 	l.sched.Add("heartbeat", now.Add(HeartbeatEvery), nil)
 	l.wgStart(now)
+	l.speedStart(now)
 	if l.d.Mem != nil {
 		l.sched.Add("mem", now, nil)
 	}
@@ -299,7 +302,9 @@ func (l *Loop) iterate(now time.Time) {
 	if !l.ready {
 		return
 	}
+	l.speedSwapTick(now) // an expired swap must not reach the planner
 	l.exec(planner.Next(*l.view, now), now)
+	l.speedStep(now)
 }
 
 func (l *Loop) touch() { l.dirty = true }
@@ -587,6 +592,8 @@ func (l *Loop) handleResult(r workResult) {
 		l.ctlResume(r.err, now)
 	case resWG:
 		l.onWG(r, now)
+	case resSpeed:
+		l.onSpeed(r, now)
 	}
 	if r.kind != resDisco && r.kind != resMem {
 		l.iterate(now)

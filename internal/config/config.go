@@ -159,6 +159,65 @@ type WG struct {
 	Pref int `json:"pref"`
 }
 
+// Speed configures the optional throughput check of the selected TCP path
+// (docs/plans/speed-check.md). Zero values take defaults. 1 MB is 1<<20 bytes.
+type Speed struct {
+	URL   string `json:"url"`   // https, fetched through the probe inbound
+	Bytes int64  `json:"bytes"` // size of one download
+	// Interval is the pause between comparisons while none counts.
+	Interval Duration `json:"interval"`
+	SlowMbit float64  `json:"slow_mbit"`
+	Ratio    float64  `json:"ratio"`
+	Confirm  int      `json:"confirm"` // counting comparisons before a swap
+	Hold     Duration `json:"hold"`    // first swap; doubles up to 24 h
+	DailyMB  int      `json:"daily_mb"`
+	// WANInterface is the netifd interface of the wired uplink.
+	WANInterface string `json:"wan_interface"`
+}
+
+// Charge is what one download costs the daily budget: Bytes plus 5 %.
+func (s *Speed) Charge() int64 { return s.Bytes + (s.Bytes+19)/20 }
+
+// DailyBytes is the daily budget in bytes.
+func (s *Speed) DailyBytes() int64 { return int64(s.DailyMB) << 20 }
+
+func (s *Speed) validate() error {
+	// The URL is not echoed in errors.
+	if u, err := url.Parse(s.URL); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return errors.New("speed.url: must be an https URL without credentials")
+	}
+	if s.Bytes < 1<<20 || s.Bytes > 64<<20 {
+		return fmt.Errorf("speed.bytes: %d not in [%d,%d]", s.Bytes, 1<<20, 64<<20)
+	}
+	if v := s.Interval.D(); v < 5*time.Minute || v > 24*time.Hour {
+		return errors.New("speed.interval: not in [300,86400] seconds")
+	}
+	if !(s.SlowMbit > 0 && s.SlowMbit <= 1000) {
+		return fmt.Errorf("speed.slow_mbit: %v not in (0,1000]", s.SlowMbit)
+	}
+	if !(s.Ratio > 1 && s.Ratio <= 100) {
+		return fmt.Errorf("speed.ratio: %v not in (1,100]", s.Ratio)
+	}
+	if s.Confirm < 1 || s.Confirm > 20 {
+		return fmt.Errorf("speed.confirm: %d not in [1,20]", s.Confirm)
+	}
+	if v := s.Hold.D(); v < 5*time.Minute || v > 24*time.Hour {
+		return errors.New("speed.hold: not in [300,86400] seconds")
+	}
+	if s.DailyMB < 1 || s.DailyMB > 1<<20 || s.DailyBytes() < 3*s.Charge() {
+		return fmt.Errorf("speed.daily_mb: %d must hold one comparison of three downloads", s.DailyMB)
+	}
+	n := s.WANInterface
+	ok := n != "" && len(n) <= 32
+	for _, r := range n {
+		ok = ok && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-')
+	}
+	if !ok {
+		return fmt.Errorf("speed.wan_interface: %q is not an interface name", n)
+	}
+	return nil
+}
+
 // Config is the controller configuration.
 type Config struct {
 	XrayAPI         string `json:"xray_api"`
@@ -195,6 +254,7 @@ type Config struct {
 	FailbackSpacing   Duration `json:"failback_spacing"`
 	Utri              Utri     `json:"utri"`
 	WG                *WG      `json:"wg,omitempty"`
+	Speed             *Speed   `json:"speed,omitempty"`
 	ControlDest       string   `json:"control_destination"`
 	HeartbeatDeadline Duration `json:"heartbeat_deadline"`
 	RingSize          int      `json:"ring_size"`
@@ -296,6 +356,23 @@ func (c *Config) ApplyDefaults() {
 		i(&w.MTU, 1420)
 		i(&w.Table, 7870)
 		i(&w.Pref, 900)
+	}
+
+	if v := c.Speed; v != nil {
+		if v.Bytes == 0 {
+			v.Bytes = 4 << 20
+		}
+		d(&v.Interval, 30*time.Minute)
+		if v.SlowMbit == 0 {
+			v.SlowMbit = 5
+		}
+		if v.Ratio == 0 {
+			v.Ratio = 2
+		}
+		i(&v.Confirm, 3)
+		d(&v.Hold, time.Hour)
+		i(&v.DailyMB, 300)
+		s(&v.WANInterface, "wan")
 	}
 }
 
@@ -438,6 +515,12 @@ func (c *Config) Validate() error {
 		}
 		if !other {
 			return fmt.Errorf("wg: path %q needs another path with udp_probe_port besides ts-exit", wgTag)
+		}
+	}
+
+	if c.Speed != nil {
+		if err := c.Speed.validate(); err != nil {
+			return err
 		}
 	}
 

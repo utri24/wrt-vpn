@@ -102,9 +102,11 @@ type NetView struct {
 	// LastEarlyRecovery is when the DERP-cleared trigger last pulled this
 	// net's recovery tick forward (zero: never); see View.SetPeer.
 	LastEarlyRecovery time.Time
-	// recoverAgain: a new tunnel flow came up while recovery probes were
-	// running; the next tick follows them at once.
+	// recoverAgain: a new tunnel flow or a change of the speed swap came while
+	// recovery probes were running; the next tick follows them at once.
 	recoverAgain bool
+	// Slow is the active speed swap (TCP only, see speed.go).
+	Slow *Slow
 }
 
 // EarlyRecoveryMinGap is the rate limit of the DERP-cleared recovery tick: at
@@ -327,8 +329,13 @@ func (v *View) SetPeer(relay, direct bool, now time.Time) {
 
 // Order returns the net's chain in effective order: config order, except that
 // with a relayed hub peer the Tailnet paths move below every other
-// non-last-resort path and stay above the last_resort tags.
+// non-last-resort path and stay above the last_resort tags. After that rule an
+// active speed swap exchanges its two TCP paths, if they are still adjacent.
 func (v *View) Order(ns *NetView) []*health.Path {
+	return v.swapSlow(ns, v.relayOrder(ns))
+}
+
+func (v *View) relayOrder(ns *NetView) []*health.Path {
 	if !v.DERPRelay {
 		return ns.Chain
 	}

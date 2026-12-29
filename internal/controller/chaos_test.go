@@ -43,9 +43,12 @@ import (
 //	WRT_CHAOS_STEPS=N  steps per seed (default 150)
 //	WRT_CHAOS_SEED=n   exactly seed n, verbosely (action log printed)
 //	WRT_CHAOS_WG=1     with WRT_CHAOS_SEED or WRT_CHAOS_MIN: the config with a wg path
+//	WRT_CHAOS_SPEED=1  likewise: the config with a speed section
 //
 // TestChaosWG runs the same seeds on the config with a wg path, with the
 // tunnel faults F12 to F15 and the checks W1 to W6 (chaos_wg_test.go).
+// TestChaosSpeed runs them with the throughput check on and adds S2 to S5
+// (chaos_speed_test.go).
 
 // chaosIDs is every check the harness implements, in report order.
 // I2p is the published half of I2 (no confirmed TCP override must not read
@@ -57,7 +60,7 @@ import (
 // slack of a fault that straddles a step). A repeating event (one per
 // reconcile while a write keeps failing) breaks it.
 var chaosIDs = []string{"I1", "I2", "I2p", "I3", "I4", "I5", "I6", "I7", "I8", "E1", "L1", "L2", "L3",
-	"W1", "W2", "W3", "W4", "W5", "W6"}
+	"W1", "W2", "W3", "W4", "W5", "W6", "S2", "S3", "S4", "S5"}
 
 // chaosEnabled is the set of invariants TestChaos enforces. An id left out is
 // known red and runs in TestChaosKnownRed (with its seeds in chaosKnownRedSeeds);
@@ -68,6 +71,7 @@ var chaosEnabled = map[string]bool{
 	"I1": true, "I2": true, "I2p": true, "I3": true, "I4": true, "I5": true,
 	"I6": true, "I7": true, "I8": true, "E1": true, "L1": true, "L2": true, "L3": true,
 	"W1": true, "W2": true, "W3": true, "W4": true, "W5": true, "W6": true,
+	"S2": true, "S3": true, "S4": true, "S5": true,
 }
 
 // chaosKnownRedSeeds are seeds (at the default 150 steps) that reproduce an
@@ -113,6 +117,7 @@ type chaosResult struct {
 	seed  int64
 	fails map[string]*chaosFail // first failure per invariant id
 	log   []string              // the whole action log
+	swaps int                   // speed swaps the run saw
 }
 
 // fault is an injected, healable fault.
@@ -136,6 +141,7 @@ type chaos struct {
 	// with a wg path.
 	paths, tags []string
 	wg          *chaosWG
+	sp          *chaosSpeed // set for the config with a speed section
 
 	res      *chaosResult
 	faults   []*fault
@@ -175,6 +181,7 @@ type chaos struct {
 // interleavings (verdicts then vary from run to run).
 func chaosEnv(t *testing.T) (seeds, steps int, one int64) {
 	chaosWithWG = os.Getenv("WRT_CHAOS_WG") == "1"
+	chaosWithSpeed = os.Getenv("WRT_CHAOS_SPEED") == "1"
 	if os.Getenv("WRT_CHAOS_PROCS") != "0" {
 		prev := runtime.GOMAXPROCS(1)
 		t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
@@ -530,6 +537,7 @@ func (c *chaos) checkAll(snap *state.Snapshot) {
 	c.checkI7(snap)
 	c.checkI8()
 	c.checkWG(snap)
+	c.checkSpeed()
 }
 
 func (c *chaos) checkI1() {
@@ -785,7 +793,7 @@ var (
 // chaosRunSeed runs one seed (cached per seed and step count) and returns the
 // first failure of every invariant.
 func chaosRunSeed(t *testing.T, seed int64, steps int) *chaosResult {
-	key := fmt.Sprintf("%d/%d/%v", seed, steps, chaosWithWG)
+	key := fmt.Sprintf("%d/%d/%v/%v", seed, steps, chaosWithWG, chaosWithSpeed)
 	chaosCacheMu.Lock()
 	r := chaosCache[key]
 	chaosCacheMu.Unlock()
@@ -829,6 +837,9 @@ func chaosExecute(t *testing.T, seed int64, steps int, skip map[int]bool, stopOn
 	if chaosWithWG {
 		c.startWG(o)
 		actions = append(actions, chaosWGActions()...)
+	} else if chaosWithSpeed {
+		c.startSpeed(o)
+		actions = append(actions, chaosSpeedActions()...)
 	} else {
 		c.e = startEnv(t, o)
 	}

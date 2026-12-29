@@ -24,6 +24,9 @@ const (
 	clsCtl
 	clsSync // the one balancer sync job: never queued behind slow control RPCs
 	clsWG   // the one tunnel job: never delays self-checks, probes or syncs
+	// clsSpeed is the one job of the throughput check: it takes no slot from
+	// probes, syncs or self-checks.
+	clsSpeed
 	numCls
 	clsNone netClass = -1 // not pooled (utri wait)
 )
@@ -42,6 +45,7 @@ const (
 	resMem
 	resStats
 	resWG
+	resSpeed
 )
 
 // job is one unit of worker work. run executes off the owner goroutine and
@@ -69,6 +73,7 @@ type workResult struct {
 	sync      *commit.Result      // resSync
 	wg        *wgRes              // resWG
 	stats     []xrayapi.Stat      // resStats
+	speed     *speedRes           // resSpeed
 	sc        *scRes
 	err       error
 	id        string // utri lease id
@@ -104,11 +109,11 @@ type pool struct {
 	queue   [numCls][]job
 }
 
-// newPool makes the pool. The sync and tunnel classes have one slot each of
-// their own on top of max: a fail-open write must not wait for a tailscaled, route or WAN check that holds
+// newPool makes the pool. The sync, tunnel and speed classes have one slot each
+// of their own on top of max: a fail-open write must not wait for a tailscaled, route or WAN check that holds
 // the control slot (before the commit rebuild the owner wrote it directly).
 func newPool(max, tcp, udp, ctl int) *pool {
-	return &pool{max: max + 2, reserve: [numCls]int{tcp, udp, ctl, 1, 1}}
+	return &pool{max: max + 3, reserve: [numCls]int{tcp, udp, ctl, 1, 1, 1}}
 }
 
 func (p *pool) canStart(c netClass) bool {
@@ -150,7 +155,7 @@ func (l *Loop) pump() {
 		again = false
 		// sync and ctl first, then udp, then tcp: short control work is never queued
 		// behind a burst of probes.
-		for _, c := range []netClass{clsSync, clsWG, clsCtl, clsUDP, clsTCP} {
+		for _, c := range []netClass{clsSync, clsWG, clsCtl, clsUDP, clsTCP, clsSpeed} {
 			for len(l.pool.queue[c]) > 0 && l.pool.canStart(c) {
 				j := l.pool.queue[c][0]
 				l.pool.queue[c] = l.pool.queue[c][1:]

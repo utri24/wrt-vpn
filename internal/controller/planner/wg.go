@@ -249,9 +249,15 @@ func (v *View) ResetFlow(tag string, now time.Time) {
 		if fo {
 			ns.NextFailOpenRound = now
 		} else {
-			ns.NextRecovery, ns.recoverAgain = now, ns.RecoveryOpen > 0
+			ns.recoverNow(now)
 		}
 	}
+}
+
+// recoverNow makes the recovery tick due at once, or right after the one that
+// is running.
+func (ns *NetView) recoverNow(now time.Time) {
+	ns.NextRecovery, ns.recoverAgain = now, ns.RecoveryOpen > 0
 }
 
 // recoveryDone schedules the next recovery tick after the last probe of one.

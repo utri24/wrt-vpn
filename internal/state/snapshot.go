@@ -64,6 +64,32 @@ type Snapshot struct {
 	Mem *Mem `json:"mem,omitempty"`
 	// WG is the tunnel of the wg path, nil when the config has none.
 	WG *WG `json:"wg,omitempty"`
+	// Speed is the throughput check, nil when the config has none.
+	Speed *Speed `json:"speed,omitempty"`
+}
+
+// Speed is the telemetry of the throughput check. It carries no URL and no
+// address.
+type Speed struct {
+	// Rates are the last valid download of each path tag.
+	Rates  map[string]SpeedRate `json:"rates,omitempty"`
+	Streak int                  `json:"streak"`
+	// BudgetUsedBytes is what is charged to the current day.
+	BudgetUsedBytes int64      `json:"budget_used_bytes"`
+	Swap            *SpeedSwap `json:"swap,omitempty"`
+}
+
+// SpeedRate is one measured rate.
+type SpeedRate struct {
+	Mbit float64   `json:"mbit"`
+	At   time.Time `json:"at"`
+}
+
+// SpeedSwap is an active swap: Tag ranks below Below until Until.
+type SpeedSwap struct {
+	Tag   string    `json:"tag"`
+	Below string    `json:"below"`
+	Until time.Time `json:"until"`
 }
 
 // WG is the telemetry of the tunnel. It carries no address and no key.

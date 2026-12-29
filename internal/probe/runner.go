@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os/exec"
 	"time"
 )
@@ -65,4 +66,23 @@ func (ExecRunner) ExecStderr(ctx context.Context, name string, args ...string) (
 		return out.Bytes(), errb.Bytes(), ee.ExitCode(), nil
 	}
 	return out.Bytes(), errb.Bytes(), -1, err
+}
+
+// Stream implements StreamRunner.
+func (ExecRunner) Stream(ctx context.Context, out io.Writer, name string, args ...string) (int, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdout = out
+	cmd.WaitDelay = 500 * time.Millisecond
+	err := cmd.Run()
+	if err == nil {
+		return 0, nil
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		return -1, cerr
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode(), nil
+	}
+	return -1, err
 }

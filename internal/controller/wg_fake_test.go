@@ -186,7 +186,11 @@ func newWGEnv(t *testing.T, o opts, pre func(*wgEnv)) *wgEnv {
 		}
 	}
 	rng := rand.New(rand.NewSource(11))
+	userDeps := o.deps
 	o.deps = func(e *env, d *Deps) {
+		if userDeps != nil {
+			userDeps(e, d)
+		}
 		w.env = e
 		k, err := wgfake.New(t.TempDir(), e.clk)
 		if err != nil {
