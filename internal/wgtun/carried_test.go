@@ -375,7 +375,6 @@ func (e *env) noHubPacket(t *testing.T) {
 
 // The model's W2 for carried flows, on a flow made by hand.
 func TestFakeCarriedContracts(t *testing.T) {
-	const port = 30000
 	const peer = "set wgvpn peer " + wgfake.PeerKey
 	wg := func(t *testing.T, e *env, args string) {
 		t.Helper()
@@ -394,7 +393,7 @@ func TestFakeCarriedContracts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
-			e.open(t)
+			port := e.open(t).Port + 1 // never the port of the direct flow
 			e.k.CarrierDead = tc.dead
 			if _, _, err := e.k.Exec(ctx, "ip", "link", "set", "dev", "wgvpn", "down"); err != nil {
 				t.Fatal(err)

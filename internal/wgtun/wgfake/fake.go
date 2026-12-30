@@ -803,8 +803,7 @@ func (k *Kernel) wg(args []string) (string, error) {
 			return "", err
 		}
 		if port != l.Port {
-			delete(k.openers, l.Port)
-			delete(k.carried, l.Port)
+			k.forget(l.Port)
 		}
 		l.Port, l.Key = port, v[2]
 		k.emit(l)
@@ -944,6 +943,12 @@ func (k *Kernel) nft(args []string) (string, error) {
 	return "", nil
 }
 
+// forget drops what is known of a source port the interface has left.
+func (k *Kernel) forget(port int) {
+	delete(k.openers, port)
+	delete(k.carried, port)
+}
+
 // Flow reports the flow marked IPv4 traffic uses: ok when it leaves by an up
 // interface that has one peer with allowed IPs, and can carry data: a carried
 // flow that had an opener cannot.
@@ -980,6 +985,7 @@ func (k *Kernel) DeleteLinks() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for name := range k.Links {
+		k.forget(k.Links[name].Port)
 		delete(k.Links, name)
 		for t, dev := range k.Routes {
 			if dev == name {

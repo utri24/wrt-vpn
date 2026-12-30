@@ -43,7 +43,7 @@ shadow mode read-only by type:
 
 - `Reader.Check(ctx) Status`: interface, port, endpoint, handshake age, rules,
   route, guard. Never runs `wg show <if> dump` or `private-key`.
-- `Writer.Open(ctx, reason) (Flow, error)` and `Writer.Ensure(ctx) error`
+- `Writer.Open(ctx, reason, method) (Flow, error)` and `Writer.Ensure(ctx) error`
   (re-adds missing guard, rules and route; does not touch the flow).
 
 A device under the configured name that is not WireGuard (no
