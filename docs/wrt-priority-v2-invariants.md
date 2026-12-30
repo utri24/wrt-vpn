@@ -42,7 +42,7 @@ The random fault run injects these, in any order and combination:
 | F9 | An endpoint push (`endpoint-changed`). |
 | F10 | `ListOutbounds` or `TestRoute` fails (self-check). |
 | F11 | DNS-only outage on the router: the router's resolver (dnsmasq on `127.0.0.1`) resolves nothing while every path is healthy. Injected by the sim scenarios of #84, not by the random fault run. |
-| F12 | The WireGuard opener cannot be sent. |
+| F12 | The WireGuard opener cannot be sent. Only direct opens have one. |
 | F13 | A tunnel command (`ip`, `wg`, `nft`) fails before or after it applied. |
 | F14 | The current tunnel flow is frozen: nothing passes until a new source port is used. |
 | F15 | The tunnel's ip rules, route or interface vanish (for example netifd flushes the rules). The nft guard is removed only by the controller. |
@@ -71,7 +71,7 @@ They apply when the config has a `wg` section.
 | Id | Name | Contract |
 | --- | --- | --- |
 | W1 | wg-fail-closed | A packet carrying the `wg` mark leaves only through the tunnel interface, over IPv4 and IPv6, whatever happens to ip rules, routes or the interface. The path is not eligible before the guard that enforces this is installed. |
-| W2 | opener-first | No tunnel packet leaves from a new source port, or to a new hub endpoint, before an opener was sent from that port to that endpoint. The opener to the hub is mandatory for both methods; one exception: the handshake a carried open sends to the loopback carrier. Known limit: after an uplink change the existing flow may send over the new uplink until the reopen. |
+| W2 | first-datagram | Direct open: no tunnel packet leaves from a new source port, or to a new hub endpoint, before an opener was sent from that port to that endpoint. Carried open: no opener is sent, and nothing goes from the new source port to the hub before the handshake through the loopback carrier has completed, so no handshake initiation reaches the hub from it before the move. Known limit: after an uplink change the existing flow may send over the new uplink until the reopen. |
 | W3 | one-tunnel-op | At most one tunnel operation runs at a time, never on the owner goroutine. In shadow mode nothing is ever written. |
 | W4 | bounded-rotation | Flow opens caused by failures follow the back-off (30 s to 900 s), whatever the trigger. No open starts unless the last WAN check passed, made after the last uplink change the owner had seen. Known limit: the uplink can change between that check and the end of the open; the change then asks for the next open, which is checked again. |
 | W5 | wg-is-optional | A tunnel failure of any kind makes only the `wg` path ineligible. It never stops the controller and never blocks probes, syncs or switches of the other paths. The one exception: a repair in progress may delay the confirmation of `wg` itself by at most 15 s. |

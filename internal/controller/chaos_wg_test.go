@@ -19,7 +19,7 @@ import (
 // faults F12 to F16, outside changes (address, fingerprint, wg-reopen), a dead
 // WAN, a dead carrier, a dead direct route, late carrier packets and a missing
 // command. The hub always has inner traffic. W1 to W7 are read from the tunnel model, the
-// openers it was asked to send and what the controller publishes.
+// opens it started and what the controller publishes.
 
 // chaosWithWG selects the config of the run (see chaosExecute).
 var chaosWithWG bool
@@ -86,7 +86,7 @@ func chaosWGActions() []chaosAction {
 			w := c.wg
 			w.set(func() { w.openerFail = true })
 			c.addFault(&fault{name: "F12 opener cannot be sent", heal: func() { w.set(func() { w.openerFail = false }) }})
-			c.logf("F12 the opener cannot be sent")
+			c.logf("F12 the opener of a direct open cannot be sent")
 		}},
 		{9, "F13 command", func(c *chaos) {
 			n := 1 + c.pick(24)
@@ -244,7 +244,7 @@ func (c *chaos) checkWG(snap *state.Snapshot) {
 	// W4: nothing opens while the WAN check fails; failures follow the back-off.
 	for _, o := range opens {
 		if o.wanDown {
-			c.fail("W4", "opener sent at %s while the WAN check fails", o.at.Format("15:04:05"))
+			c.fail("W4", "open at %s while the WAN check fails", o.at.Format("15:04:05"))
 		}
 	}
 	c.checkW4()
@@ -385,6 +385,30 @@ func TestChaosWG(t *testing.T) {
 	}
 }
 
+func (c *chaos) wgExec(name string, args ...string) {
+	c.t.Helper()
+	if _, code, err := c.wg.k.Exec(c.t.Context(), name, args...); code != 0 || err != nil {
+		c.t.Fatalf("%s %v: %d %v", name, args, code, err)
+	}
+}
+
+// carriedByHand makes a flow through the carrier from a new port, with an
+// opener to the hub first if asked.
+func (c *chaos) carriedByHand(opener bool) {
+	c.t.Helper()
+	const port = 1234
+	c.wgExec("ip", "link", "set", "dev", "wgvpn", "down")
+	c.wgExec("wg", "set", "wgvpn", "peer", wgfake.PeerKey, "remove")
+	c.wgExec("wg", "set", "wgvpn", "listen-port", "1234", "private-key", c.wg.wcfg.PrivateKeyFile)
+	if opener {
+		if err := c.wg.k.Send(c.t.Context(), port, netip.MustParseAddrPort("192.0.2.1:51820")); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	c.wgExec("wg", "set", "wgvpn", "peer", wgfake.PeerKey, "endpoint", "127.0.0.1:19300", "persistent-keepalive", "25")
+	c.wgExec("ip", "link", "set", "dev", "wgvpn", "up")
+}
+
 // The W checks must be able to fail (see TestChaosChecksCanFail).
 func TestChaosWGChecksCanFail(t *testing.T) {
 	setup := func(t *testing.T) *chaos {
@@ -410,6 +434,19 @@ func TestChaosWGChecksCanFail(t *testing.T) {
 		"new port without opener": {"W2", func(c *chaos) {
 			if _, _, err := c.wg.k.Exec(c.t.Context(), "wg", "set", "wgvpn", "listen-port", "1234", "private-key", c.wg.wcfg.PrivateKeyFile); err != nil {
 				c.t.Fatal(err)
+			}
+			check(c)
+		}},
+		"opener on a carried port": {"W2", func(c *chaos) {
+			c.carriedByHand(true)
+			check(c)
+		}},
+		"carried port initiates to the hub": {"W2", func(c *chaos) {
+			c.wg.k.CarrierDead = true
+			c.carriedByHand(false)
+			// The move without a handshake through the carrier.
+			for _, keep := range []string{"0", "25"} {
+				c.wgExec("wg", "set", "wgvpn", "peer", wgfake.PeerKey, "endpoint", "192.0.2.1:51820", "persistent-keepalive", keep)
 			}
 			check(c)
 		}},

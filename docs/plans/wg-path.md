@@ -63,12 +63,13 @@ the link state back, and reports a link it could not take down:
 5. pick an unused random port in 20000-60000, not one of the last 64 picked (the
    port of an adopted flow counts);
 6. `wg set` listen-port and private-key (file path, never the key value);
-7. send the opener from that port to the hub endpoint, close the socket;
+7. send the opener from that port to the hub endpoint, close the socket (direct
+   opens only; a [carried](wg-carried-open.md) one has no opener);
 8. `wg set` peer, endpoint, allowed-ips, keepalive 25;
 9. link up; route.
 
 The link is down from step 4 to step 9 and has no peer until step 8, so no
-tunnel packet can precede the opener. Replacing the peer with the link up is not used.
+tunnel packet of a direct open can precede the opener. Replacing the peer with the link up is not used.
 
 The opener is one datagram: 100-200 random bytes, first byte not 1-4, TOS 0x88.
 

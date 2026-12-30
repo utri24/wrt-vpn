@@ -2,12 +2,15 @@
 // executes the ip, wg and nft commands and the opener on a small model,
 // records the datagrams the model would emit and checks two contracts as it
 // goes: marked packets leave only through the tunnel once the guard exists
-// (W1), no tunnel datagram precedes the opener for its source port and
-// endpoint (W2), and no command gives allowed IPs to a peer at a loopback
-// endpoint (W7).
+// (W1), the first datagrams of a flow are the right ones (W2), and no command
+// gives allowed IPs to a peer at a loopback endpoint (W7).
 //
-// A peer at a loopback endpoint sends to the carrier. Its one exception to W2
-// is that the opener went to the hub, not to the carrier.
+// A peer at a loopback endpoint sends to the carrier, and that makes its source
+// port a carried one; any other port is a direct one. W2 for a direct port: the
+// opener to the endpoint precedes every tunnel datagram. For a carried port:
+// there is no opener, and no handshake initiation goes to the hub, so nothing
+// reaches it before the handshake through the carrier. A carried flow that had
+// an opener also carries no data, as a lab test showed.
 package wgfake
 
 import (
@@ -127,6 +130,9 @@ type Kernel struct {
 	violations []string
 	busyPorts  []int
 	carried    map[int]bool // source ports that sent to the carrier
+	// openers is where the opener of a source port went. It and carried are
+	// forgotten when the interface leaves the port.
+	openers map[int]netip.AddrPort
 	// hubKnows is where the hub last got a packet of a source port from.
 	hubKnows map[int]netip.AddrPort
 }
@@ -149,7 +155,7 @@ func Config(dir string) (config.WG, error) {
 func New(root string, clk clock.Clock) (*Kernel, error) {
 	k := &Kernel{
 		Links: map[string]*Link{}, Routes: map[string]string{"main": WAN},
-		HubAnswers: true, root: root, clk: clk, carried: map[int]bool{}, hubKnows: map[int]netip.AddrPort{},
+		HubAnswers: true, root: root, clk: clk, carried: map[int]bool{}, openers: map[int]netip.AddrPort{}, hubKnows: map[int]netip.AddrPort{},
 	}
 	for _, d := range []string{"proc/net", "proc/sys/net/ipv4/conf", "sys/module/wireguard"} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
@@ -339,9 +345,17 @@ func (k *Kernel) emit(l *Link) {
 			continue
 		}
 		loop := p.Endpoint.Addr().IsLoopback()
-		if !slices.ContainsFunc(k.Packets, func(q Packet) bool {
-			return q.Opener && q.Port == l.Port && (loop || q.Dst == p.Endpoint)
-		}) {
+		to, opened := k.openers[l.Port]
+		switch {
+		case loop && opened:
+			k.violations = append(k.violations, fmt.Sprintf("W2: opener from the carried port %d", l.Port))
+		case loop:
+		case k.carried[l.Port]:
+			// Without a session the datagram is a handshake initiation.
+			if p.Handshake.IsZero() {
+				k.violations = append(k.violations, fmt.Sprintf("W2: handshake initiation to the hub from the carried port %d", l.Port))
+			}
+		case !opened || to != p.Endpoint:
 			k.violations = append(k.violations, fmt.Sprintf("W2: tunnel packet from port %d before its opener", l.Port))
 		}
 		k.Packets = append(k.Packets, Packet{Port: l.Port, Dst: p.Endpoint})
@@ -525,6 +539,10 @@ func (k *Kernel) Send(ctx context.Context, port int, dst netip.AddrPort) error {
 		if k.bound(port) {
 			return "", errors.New("address already in use")
 		}
+		if k.carried[port] {
+			k.violations = append(k.violations, fmt.Sprintf("W2: opener from the carried port %d", port))
+		}
+		k.openers[port] = dst
 		k.Packets = append(k.Packets, Packet{Opener: true, Port: port, Dst: dst})
 		return "", nil
 	})
@@ -784,6 +802,10 @@ func (k *Kernel) wg(args []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if port != l.Port {
+			delete(k.openers, l.Port)
+			delete(k.carried, l.Port)
+		}
 		l.Port, l.Key = port, v[2]
 		k.emit(l)
 		return "", nil
@@ -923,7 +945,8 @@ func (k *Kernel) nft(args []string) (string, error) {
 }
 
 // Flow reports the flow marked IPv4 traffic uses: ok when it leaves by an up
-// interface that has one peer with allowed IPs.
+// interface that has one peer with allowed IPs, and can carry data: a carried
+// flow that had an opener cannot.
 func (k *Kernel) Flow() (port int, endpoint netip.AddrPort, ok bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -931,6 +954,9 @@ func (k *Kernel) Flow() (port int, endpoint netip.AddrPort, ok bool) {
 	l := k.Links[dev]
 	endpoint, ok = k.tunnelDst(l)
 	if !leaves || !ok {
+		return 0, netip.AddrPort{}, false
+	}
+	if _, opened := k.openers[l.Port]; opened && k.carried[l.Port] {
 		return 0, netip.AddrPort{}, false
 	}
 	return l.Port, endpoint, true

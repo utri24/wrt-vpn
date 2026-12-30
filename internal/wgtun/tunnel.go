@@ -87,9 +87,11 @@ func (t *Tunnel) Ensure(ctx context.Context) error {
 	return t.replaceRoute(ctx)
 }
 
-// Open implements Writer: it makes a new flow from a new source port, with
-// the opener sent before the peer exists. A carried flow gets no allowed IPs
-// before its handshake, so no routed packet goes through the carrier. An error
+// Open implements Writer: it makes a new flow from a new source port. A direct
+// one has its opener sent before the peer exists. A carried one has no opener:
+// nothing goes from its port to the hub before the handshake through the carrier
+// has completed. It gets no allowed IPs before the move, so no routed packet
+// goes through the carrier. An error
 // before the link is taken down leaves the link as it was; any later error
 // leaves it down. A foreign device under the name is never written.
 func (t *Tunnel) Open(ctx context.Context, reason string, method Method) (Flow, error) {
@@ -151,9 +153,10 @@ func (t *Tunnel) takeDown() error {
 	return nil
 }
 
-// bringUp is steps 4 to 9 of Open, and 10 to 12 of a carried one. The link is
-// down until step 9 and has no peer until the opener is out, so no tunnel
-// packet can precede it.
+// bringUp is steps 4 to 9 of Open, and 10 to 13 of a carried one. The link is
+// down until step 9 and has no peer until step 8. A direct open has sent its
+// opener by then, so no tunnel packet can precede it; the peer of a carried one
+// names only the carrier until the move.
 func (t *Tunnel) bringUp(ctx context.Context, dst netip.AddrPort, method Method) (int, error) {
 	dev := t.cfg.Interface
 	// 4. Link down, no peers.
@@ -179,11 +182,12 @@ func (t *Tunnel) bringUp(ctx context.Context, dst netip.AddrPort, method Method)
 		"listen-port", strconv.Itoa(port), "private-key", t.cfg.PrivateKeyFile); err != nil {
 		return 0, err
 	}
-	// 7. The opener.
-	sctx, cancel := context.WithTimeout(ctx, cmdTimeout)
-	defer cancel()
-	if err := t.opener.Send(sctx, port, dst); err != nil {
-		return 0, fmt.Errorf("wgtun: opener: %w", withoutAddress(err))
+	// 7. The opener, of a direct open only: a lab test showed that a flow which
+	// had one carried nothing after the move.
+	if method != Carried {
+		if err := t.sendOpener(ctx, port, dst); err != nil {
+			return 0, err
+		}
 	}
 	// 8. The peer. A carried one gets the carrier's endpoint and no allowed
 	// IPs; keepalive starts its handshake.
@@ -205,7 +209,17 @@ func (t *Tunnel) bringUp(ctx context.Context, dst netip.AddrPort, method Method)
 	return port, t.move(ctx, dst)
 }
 
-// move is steps 10 to 12 of a carried Open: wait for the handshake, then give
+// sendOpener is step 7 of a direct Open.
+func (t *Tunnel) sendOpener(ctx context.Context, port int, dst netip.AddrPort) error {
+	ctx, cancel := context.WithTimeout(ctx, cmdTimeout)
+	defer cancel()
+	if err := t.opener.Send(ctx, port, dst); err != nil {
+		return fmt.Errorf("wgtun: opener: %w", withoutAddress(err))
+	}
+	return nil
+}
+
+// move is steps 10 to 13 of a carried Open: wait for the handshake, then give
 // the peer the hub endpoint and its allowed IPs, and check that it stays.
 func (t *Tunnel) move(ctx context.Context, dst netip.AddrPort) error {
 	dev, key := t.cfg.Interface, t.cfg.PeerPublicKey
@@ -230,7 +244,7 @@ func (t *Tunnel) move(ctx context.Context, dst netip.AddrPort) error {
 			return err
 		}
 	}
-	// 11. The hub, if it is still the one the opener went to.
+	// 11. The hub, if it is still the one of step 1.
 	addr, err := t.hubAddress()
 	if err != nil {
 		return err

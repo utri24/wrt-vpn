@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"net/netip"
 	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,7 +18,8 @@ import (
 	"github.com/utri24/wrt-vpn/internal/wgtun/wgfake"
 )
 
-// wgOpenRec is one opener the controller tried to send.
+// wgOpenRec is one open the controller started, of either method: the moment the
+// tunnel took a new source port.
 type wgOpenRec struct {
 	at      time.Time
 	port    int
@@ -40,7 +42,7 @@ type wgEnv struct {
 	methods    []wgtun.Method // of every open
 	wclk       *wgClock
 	wanDown    bool
-	openerFail bool
+	openerFail bool // a direct open cannot send its opener
 	sig        string
 	opens      []wgOpenRec
 	unguarded  int // probes of the path started without the guard
@@ -146,14 +148,34 @@ func (w *wgEnv) run(d time.Duration) {
 	}
 }
 
+// wgRunner is the kernel as the tunnel sees it; it records every open. A
+// carried one sends no opener, so the source port is what both methods show.
+type wgRunner struct {
+	*wgfake.Kernel
+	w *wgEnv
+}
+
+func (r wgRunner) ExecStderr(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+	if name == "wg" && len(args) > 3 && args[0] == "set" && args[2] == "listen-port" {
+		port, err := strconv.Atoi(args[3])
+		if err != nil {
+			r.w.t.Error(err)
+		}
+		w := r.w
+		w.mu.Lock()
+		w.opens = append(w.opens, wgOpenRec{at: w.clk.Now(), port: port, wanDown: w.wanDown})
+		if w.freezeNew {
+			w.frozen[port] = true
+		}
+		w.mu.Unlock()
+	}
+	return r.Kernel.ExecStderr(ctx, name, args...)
+}
+
 // Send implements wgtun.Opener.
 func (w *wgEnv) Send(ctx context.Context, port int, dst netip.AddrPort) error {
 	w.mu.Lock()
-	w.opens = append(w.opens, wgOpenRec{at: w.clk.Now(), port: port, wanDown: w.wanDown})
 	fail := w.openerFail
-	if w.freezeNew {
-		w.frozen[port] = true
-	}
 	w.mu.Unlock()
 	if fail {
 		return errors.New("send failed")
@@ -254,7 +276,7 @@ func newWGEnv(t *testing.T, o opts, pre func(*wgEnv)) *wgEnv {
 		w.k = k
 		e.xr.outbounds = append(e.xr.outbounds, "wg")
 		w.wclk = &wgClock{Fake: e.clk, held: &w.held}
-		tun := wgtun.NewTunnel(wgtun.Options{Config: *active, Run: k, Clock: w.wclk, Root: k.Root(), Rand: rng.Intn}, w)
+		tun := wgtun.NewTunnel(wgtun.Options{Config: *active, Run: wgRunner{k, w}, Clock: w.wclk, Root: k.Root(), Rand: rng.Intn}, w)
 		d.WGR, d.WGW = wgSpy{w, tun}, wgSpy{w, tun}
 		d.WGWAN = func(context.Context, string) error {
 			w.mu.Lock()

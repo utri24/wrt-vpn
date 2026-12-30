@@ -28,8 +28,12 @@ hub port is 443 (the proxy outbound may refuse UDP to it).
 ## Open
 
 There are two methods, `direct` (today's `Open`, unchanged) and `carried`. Carried follows the
-steps of [wg-path](wg-path.md), the opener to the hub included, with these differences:
+steps of [wg-path](wg-path.md) with these differences:
 
+- there is no step 7: **no opener** is sent. A lab test showed that a flow which had an opener
+  carried nothing after the move. Nothing goes from the new source port to the hub before the
+  handshake through the carrier has completed; the first datagram there is the keepalive of the
+  move. A failure before the move therefore sends nothing to the hub from that port;
 - step 8 sets the peer with endpoint `127.0.0.1:<carrier_port>`, keepalive 25 and **no
   allowed IPs**; step 9 brings the link up and sets the route, as today. Keepalive makes the
   kernel start the handshake at once. A peer without allowed IPs can complete a handshake, but
@@ -100,8 +104,8 @@ address change then opens directly, and if that flow is frozen the carried metho
 - `tooling/bundle`: spec key, inbound `wg-carrier-in` with its routing rule, in the rendered
   config and in the endpoint refresh template (`@WELCOME_IPV4@`), and `carrier_port` in the
   controller config.
-- Invariants: W2 keeps the opener to the hub mandatory for both methods and names one
-  exception, the handshake sent to the loopback carrier; new W7 `carrier-no-data`: before the
+- Invariants: W2 keeps the opener mandatory for direct opens; a carried one sends none and
+  nothing to the hub before the carrier handshake; new W7 `carrier-no-data`: before the
   move no packet routed into the tunnel leaves through the carrier; W6 as above; F16: flows opened by one method are frozen.
 
 ## Tests
@@ -110,7 +114,9 @@ address change then opens directly, and if that flow is frozen the carried metho
   /24 address; timeout; address change at step 11; every command failing in turn; cancel during
   the wait; a late carrier reply after the move; a
   handshake near the cutoff; a kill at each step, then `Check`, `Ensure` and the next open by either method.
-  The model sends at once on a keepalive changed from 0, and has a hub with inner traffic for the last
+  The model reports an opener or a handshake
+  initiation to the hub from a carried port (W2), gives a carried flow that had an opener no
+  data, sends at once on a keepalive changed from 0, and has a hub with inner traffic for the last
   endpoint it knows and a dead direct route.
 - Policy tables: each change and each keep, an early local failure with the old flow alive, off
   when no carrier port is set.
