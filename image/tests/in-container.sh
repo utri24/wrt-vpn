@@ -311,13 +311,24 @@ tsinit() {
 		config_get_bool() { eval "$1=\$4"; }
 		procd_open_instance() { :; }; procd_close_instance() { :; }; procd_set_param() { :; }
 		procd_append_param() { echo "$*"; }
-		. /templates/tailscale-control-proxy/tailscale.init; start_service' 2>/dev/null
+		[ -z "$1" ] || uci() { case "$*" in *commit*) return 1 ;; esac; command uci "$@"; }
+		. /templates/tailscale-control-proxy/tailscale.init; start_service' sh "$@" 2>/dev/null
 }
 out=$(tsinit)
 p=$(tsport)
 in_range "$p" && echo "$out" | grep -qx "command --port $p" && ok "tailscale init: 41641 is replaced before tailscaled starts" || fail "init port handling: $p / $out"
-rm -f /usr/lib/wrt-vpn/invariants.sh; tsconf ''
-out=$(tsinit) && fail "init started without a port" || { echo "$out" | grep -q -- --port && fail "init passed a port: $out" || ok "tailscale init: without a usable port it does not start"; }
+# without the image helper (the template installed by hand) tailscaled still starts
+rm -f /usr/lib/wrt-vpn/invariants.sh
+passed() { echo "$1" | sed -n 's/^command --port //p'; }
+for c in 41641 0 70000; do
+	tsconf "\toption port '$c'\n"; out=$(tsinit); p=$(passed "$out")
+	in_range "$p" && [ "$(tsport)" = "$p" ] && ok "tailscale init: no helper and port $c: starts with a new port, stored in uci" || fail "init without a helper, port $c: passed '$p', uci $(tsport)"
+done
+p=$(tsport); out=$(tsinit)
+in_range "$p" && [ "$(passed "$out")" = "$p" ] && ok "tailscale init: a second start keeps the port" || fail "second start: passed '$(passed "$out")', uci $p"
+tsconf "\toption port '41641'\n"; out=$(tsinit commit-fails); p=$(passed "$out")
+in_range "$p" && ok "tailscale init: starts with a new port when uci commit fails" || fail "commit failing: passed '$p'"
+uci -q revert tailscale
 cp /tmp/invariants.keep /usr/lib/wrt-vpn/invariants.sh
 rm -rf /usr/sbin/tailscaled /tmp/tsnet /tmp/ts.conf /tmp/invariants.keep "$TSF" /etc/config/tailscale
 
