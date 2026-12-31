@@ -25,6 +25,18 @@ class Encryption(support.Workdir):
             s = mutated(support.golden_spec(), ("wifi.2g.encryption", enc), ("wifi.2g.sta.0.encryption", enc))
             self.assertEqual(schema_errs(s), [], enc)
 
+    def test_tkip_ccmp_is_for_stations_only(self):
+        enc = "psk-mixed+tkip+ccmp"
+        s = mutated(support.golden_spec(), ("wifi.2g.sta.0.encryption", enc))
+        self.assertEqual(schema_errs(s), [])
+        wl = self.build(s).files["etc/config/wireless"][0].decode()
+        self.assertIn("\toption mode 'sta'\n\toption ssid 'upstream-2g'\n\toption encryption '%s'\n"
+                      "\toption key 'FAKE-WIFI-KEY-not-real'\n" % enc, wl)
+        self.assertEqual(wl.count(enc), 1)
+        for band in ("2g", "5g"):
+            e = schema_errs(mutated(support.golden_spec(), ("wifi.%s.encryption" % band, enc)))
+            self.assertEqual([p for p, _ in e], ["$.wifi.%s.encryption" % band])
+
     def test_unknown_value_has_field_path(self):
         e = schema_errs(mutated(support.golden_spec(), ("wifi.5g.sta.0.encryption", "wpa3")))
         self.assertEqual([p for p, _ in e], ["$.wifi.5g.sta[0].encryption"])
