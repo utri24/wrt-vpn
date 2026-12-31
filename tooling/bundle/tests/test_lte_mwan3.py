@@ -385,14 +385,22 @@ class Semantics(unittest.TestCase):
         self.assertEqual(sem_errs(s), "")
         # a wan metric above the modem default is refused when the modem metric is omitted
         self.assertIn("modem.metric: must be above wan.metric", sem_errs(mutated(base(), ("modem.metric", DELETE), ("wan.metric", 600))))
-        # STA with a default route
-        s = mutated(base(), ("wifi.2g.sta.0.defaultroute", True))
-        self.assertIn("wifi.2g.sta[0].metric: must be above wan.metric, or set defaultroute false", sem_errs(s))
-        self.assertEqual(sem_errs(mutated(base(), ("wifi.2g.sta.0.defaultroute", True), ("wifi.2g.sta.0.metric", 150))), "")
-        self.assertIn("wifi.2g.sta[0].metric", sem_errs(mutated(base(), ("wifi.2g.sta.0.defaultroute", True), ("wifi.2g.sta.0.metric", 100))))
-        # default STA metric 300 against a high wan metric
-        s = mutated(base(), ("wan.metric", 400), ("wifi.2g.sta.0.defaultroute", True), ("wifi.2g.sta.0.metric", DELETE), ("modem.metric", 500))
-        self.assertIn("wifi.2g.sta[0].metric", sem_errs(s))
+        # STA with a default route (wan.metric is 100 here)
+        def sta(*changes):
+            return sem_errs(mutated(base(), ("wifi.2g.sta.0.defaultroute", True), *changes))
+        msg = "wifi.2g.sta[0].metric: must be above wan.metric"
+        self.assertEqual(sta(("wifi.2g.sta.0.metric", 150)), "")
+        # both metrics given: the client network may be preferred, the cable is the backup
+        self.assertEqual(sta(), "")
+        self.assertEqual(sta(("wifi.2g.sta.0.metric", 99)), "")
+        self.assertIn(msg, sta(("wifi.2g.sta.0.metric", 100)))  # a tie
+        # wan.metric only a default (netifd's 0)
+        self.assertEqual(sta(("wan.metric", DELETE)), "")
+        # the STA metric only a default (300), below or equal to an explicit wan metric
+        for wan in (300, 400):
+            self.assertIn(msg, sta(("wan.metric", wan), ("wifi.2g.sta.0.metric", DELETE), ("modem.metric", 500)), wan)
+        # the modem stays behind wan whatever the STA does
+        self.assertIn("modem.metric: must be above wan.metric", sta(("modem.metric", 50)))
 
     def test_mwan3_section_names_are_one_namespace(self):
         # a policy named like an interface, a member named like a policy, a policy named like a generated rule

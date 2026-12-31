@@ -120,6 +120,8 @@ JSON (stdlib only; no YAML dependency). Top-level keys, each optional unless mar
   `channel`, `country`; `disabled`.
 - `root_password_file` (hash written to `/etc/shadow` root line only). Omitted means
   "leave the current root password unchanged"; there is no way to clear it by bundle.
+  The builder refuses to omit it unless the spec sets `allow_empty_root_password: true`,
+  because a clean flash has no root password.
 - `authorized_keys_file` (REQUIRED: the operator's way in over WAN and the relay).
 - `serial` (REQUIRED): `YYYY-MM-DD.N`; `bundle-info.created` = that date at 00:00 UTC
   plus N seconds, used as the tar member mtime.
@@ -128,7 +130,7 @@ JSON (stdlib only; no YAML dependency). Top-level keys, each optional unless mar
   `enabled-services`; the builder rejects a `services` list without it (B6); `socks`: `remote_user`, key and known_hosts files, `local_port`.
 - `hub`: `ipv4`, `tailnet_ipv4`, REALITY `public_key`, `short_id`, `sni`, Vision
   `uuid_file`, ts-nano `uuid_file`, XHTTP enabled.
-- `tailscale`: `port` (e.g. 41651), `auth_key_file`, `exit_node`, `force_derp` (bool),
+- `tailscale`: `port` (e.g. 41651; never 41641; omitted: the image picks one), `auth_key_file`, `exit_node`, `force_derp` (bool),
   `advertise_*`.
 - `paths`: order of tcp/udp/ctl paths for `wrt-priority.json` (else template default).
 - `capture`: `src_exclude_v4` list, `health_mode`.

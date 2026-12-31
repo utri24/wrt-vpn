@@ -16,6 +16,8 @@ expect() { d=$1; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else fail "$d"; f
 refute() { d=$1; shift; if "$@" >/dev/null 2>&1; then fail "$d"; else ok "$d"; fi; }
 
 info_get() { sed -n "s/^$2=//p" "$1" | head -n 1; }
+ts_port() { uci -q get tailscale.settings.port; }
+ts_port_picked() { p=$(ts_port); [ -n "$p" ] && [ "$p" -ge 20000 ] && [ "$p" -le 29999 ]; }
 link_of() { ls /etc/rc.d/ 2>/dev/null | grep -E "^S[0-9]+$1\$" | head -n 1; }
 
 dropbear_key_only() { # config and the running daemon's command line
@@ -63,6 +65,8 @@ phase_bare() {
 	# first boot of the image: uci-defaults ran (and was removed on success)
 	[ ! -e /etc/uci-defaults/90-wrt-vpn-defaults ] && ok "first-boot defaults script ran and was consumed" || fail "90-wrt-vpn-defaults still in /etc/uci-defaults (failed or never ran)"
 	common_bare
+	ts_port_picked && ok "a Tailscale port was picked at first boot: $(ts_port)" || fail "Tailscale port: '$(ts_port)'"
+	ts_port > /root/qemu-test/ts-port
 	# no radios: the setup Wi-Fi logic must skip quietly
 	[ -z "$(ls /sys/class/ieee80211 2>/dev/null)" ] && ok "the machine has no Wi-Fi radio" || fail "unexpected radio"
 	[ "$(uci -q show wireless 2>/dev/null | grep -c '=wifi-device')" = 0 ] && ok "no wifi-device sections generated" || fail "wifi-device sections without radios"
@@ -89,6 +93,7 @@ phase_tamper() {
 phase_repaired() {
 	ok "second boot of the bare image"
 	common_bare
+	[ "$(ts_port)" = "$(cat $FX/ts-port)" ] && ok "the Tailscale port is the same after a reboot" || fail "Tailscale port changed: $(cat $FX/ts-port) -> $(ts_port)"
 	ok "wrt-vpn-early repaired dropbear and the WAN SSH rule before dropbear and firewall started"
 	# Install harmless init stubs before the native restore. The rc loop's network
 	# sentinel was present in its snapshot, while the two service links were not.
@@ -128,6 +133,8 @@ phase_restored() {
 		ubus call service list "{\"name\":\"$s\"}" 2>/dev/null | grep -q '"instances"' || m="$m $s"
 	done
 	[ -z "$m" ] && ok "procd registered xray, xray-ts, tailscale and wrt-priority2 (started, not asserted healthy)" || fail "not registered with procd:$m ($(ubus call service list 2>/dev/null | grep -oE '^\s+"[a-z0-9_.-]+"' | tr -d ' \n'))"
+	p=$(tar -xzOf $FX/golden.tgz etc/config/tailscale | sed -n "s/.*option port '\([0-9]*\)'.*/\1/p")
+	ubus call service list '{"name":"tailscale"}' 2>/dev/null | jsonfilter -e '@.tailscale.instances.*.command[*]' | tr '\n' ' ' | grep -q -- "--port $p " && ok "procd passes the bundle's port $p to tailscaled" || fail "tailscaled command does not carry the bundle's port '$p'"
 	# the root password hash of the bundle is in /etc/shadow
 	[ "$(awk -F: '$1=="root"{print $2}' /etc/shadow)" = "$(head -n 1 $W/root-password-hash)" ] && ok "root password hash applied from the bundle" || fail "root hash not applied"
 	# the tunnel key is part of the kept configuration, with its mode

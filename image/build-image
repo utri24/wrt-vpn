@@ -218,14 +218,24 @@ tar --zstd -xf "$dl/$IB_FILE" -C "$ib_dir" --strip-components=1
 log "make image (profile $OPENWRT_PROFILE)"
 extra_make=
 [ "$target" != malta ] || extra_make="ROOTFS_PARTSIZE=${MALTA_ROOTFS_PARTSIZE:-256}"
+# The package mirror sometimes answers single downloads with HTTP 500, and apk does
+# not retry. Repeat the whole step a few times: what was already downloaded stays in
+# the ImageBuilder's cache, apk verifies signatures on every attempt and the
+# manifest check below is unchanged.
+attempt=1
 # shellcheck disable=SC2086
-make -C "$ib_dir" image \
+until make -C "$ib_dir" image \
 	PROFILE="$OPENWRT_PROFILE" \
 	PACKAGES="$packages" \
 	FILES="$stage" \
 	DISABLED_SERVICES="$disabled" \
 	EXTRA_IMAGE_NAME="wrt-vpn-$version" \
-	$extra_make
+	$extra_make; do
+	[ "$attempt" -lt 5 ] || die "make image failed $attempt times"
+	log "make image failed (attempt $attempt of 5), retrying in 30 s"
+	attempt=$((attempt + 1))
+	sleep 30
+done
 
 if [ "$target" = malta ]; then
 	bin="$ib_dir/bin/targets/malta/le"

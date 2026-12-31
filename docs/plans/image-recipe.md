@@ -4,7 +4,7 @@ Status: draft for review, 2026-12-19. Parent: #1 (custom images + bundle bootstr
 
 ## Goal
 
-One generic OpenWrt 25.12.6 image for the Xiaomi Mi Router 3G (`ramips/mt7621`,
+One generic OpenWrt 25.12.7 image for the Xiaomi Mi Router 3G (`ramips/mt7621`,
 profile `xiaomi_mi-router-3g`), built by ImageBuilder in GitHub Actions from this
 repository and published as a public GitHub Release. Every router of the fleet is
 flashed with the same image; everything router-specific (keys, passwords, UUIDs,
@@ -21,7 +21,7 @@ bundle (#1 step 3, not part of this plan).
 ## Decisions already made by the owner
 
 1. Public repo, public releases, no download token.
-2. Mi Router 3G only, OpenWrt 25.12.6.
+2. Mi Router 3G only, OpenWrt 25.12.7.
 3. Official binaries, pinned by version and sha256 in the recipe, never committed:
    - Xray 26.11.9, `Xray-linux-mips32le.zip`, entry `xray_softfloat` installed as
      `/usr/bin/xray` (the hard-float `xray` entry crashes on MT7621);
@@ -74,7 +74,7 @@ Only what `overlay.list` names is copied: per-router examples
 | `dist/wrt-priority-linux-mipsle` | `/usr/bin/wrt-priority2` | 0755 |
 | `tooling/templates/xray/xray.init` (new: imported, scrubbed, from the fleet's current Xray init) | `/etc/init.d/xray` | 0755 |
 | `tooling/templates/tailscale-control-proxy/{tailscale.init,xray-ts.init,xray-ts.json}` | `/etc/init.d/tailscale`, `/etc/init.d/xray-ts`, `/etc/xray-ts/config.json` | 0755/0755/0644 |
-| `image/files/etc/config/tailscale` (port 41641, `fw_mode` auto; the official binary ships no UCI file) | `/etc/config/tailscale` | 0644 |
+| `image/files/etc/config/tailscale` (no port: the image picks one in 20000-29999 before tailscaled first starts, never 41641; `fw_mode` auto; the official binary ships no UCI file) | `/etc/config/tailscale` | 0644 |
 | `tooling/templates/wrt-priority-v2/wrt-priority2.init` | `/etc/init.d/wrt-priority2` | 0755 |
 | `tooling/templates/tproxy-capture/{wrt-capture.init,wrt-capture,wrt-capture-chains.nft,wrt-capture-sets.nft,load-ru-prefixes}` | `/etc/init.d/wrt-capture`, `/usr/local/sbin/…`, `/etc/…` | 0755/0644 |
 | `tooling/templates/ts-exit/{wrt-ts-exit.init,hotplug-iface-wrt-ts-exit}` | `/etc/init.d/wrt-ts-exit`, `/etc/hotplug.d/iface/95-wrt-ts-exit` | 0755 |
@@ -114,7 +114,7 @@ init's address match is not kept. The lab preflight runs the NEW template (copie
 
 | Input | Pin |
 |---|---|
-| ImageBuilder `openwrt-imagebuilder-25.12.6-ramips-mt7621.Linux-x86_64.tar.zst` | sha256 `4c8b3874b686077372839bc246d5f40e822a0082747dfbb181940e158089c2d5` (from the release `sha256sums`) |
+| ImageBuilder `openwrt-imagebuilder-25.12.7-ramips-mt7621.Linux-x86_64.tar.zst` | sha256 `942550b7cbc6bb891701e2c1bac2861515b0b3364df49c5af2466659b496bd3a` (from the release `sha256sums`) |
 | Xray zip | zip sha256 from the GitHub release digest, plus the extracted `xray_softfloat` sha256 above |
 | Tailscale tgz | sha256 from `pkgs.tailscale.com` (`.sha256` next to the tarball), pinned in the file |
 | Go toolchain | the official `golang:<exact version>` container image pinned by digest (`GO_IMAGE=golang:1.24.N@sha256:…` in `pins.env`); `build-image` runs `make build` inside it. The toolchain does not enter the image; the controller binary's sha256 is recorded in the release. |

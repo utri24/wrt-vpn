@@ -122,6 +122,18 @@
     "none"
    ]
   },
+  "wifi_sta_encryption": {
+   "type": "string",
+   "enum": [
+    "psk2",
+    "psk2+ccmp",
+    "psk-mixed",
+    "psk-mixed+tkip+ccmp",
+    "sae",
+    "sae-mixed",
+    "none"
+   ]
+  },
   "ipv4_or_cidr": {
    "type": "string",
    "pattern": "((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(/(3[0-2]|[12]?[0-9]))?",
@@ -137,7 +149,7 @@
      "$ref": "#/definitions/secret_file"
     },
     "encryption": {
-     "$ref": "#/definitions/wifi_encryption"
+     "$ref": "#/definitions/wifi_sta_encryption"
     },
     "disabled": {
      "$ref": "#/definitions/bool"
@@ -254,6 +266,9 @@
   },
   "root_password_file": {
    "$ref": "#/definitions/secret_file"
+  },
+  "allow_empty_root_password": {
+   "$ref": "#/definitions/bool"
   },
   "wan": {
    "type": "object",

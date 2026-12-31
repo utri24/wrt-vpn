@@ -13,6 +13,19 @@ START=80
 
 TS_PROXY=http://127.0.0.1:1083
 
+port_usable() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 5 ] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ] && [ "$1" -ne 41641 ]
+}
+
+# A port of 20000-29999; the PID serves when /dev/urandom cannot be read.
+random_port() {
+  local n
+  n=$(hexdump -n 4 -e '1/4 "%u"' /dev/urandom 2>/dev/null)
+  case "$n" in ''|*[!0-9]*) n=$$ ;; esac
+  echo $((20000 + n % 10000))
+}
+
 start_service() {
   local state_file
   local port
@@ -21,11 +34,28 @@ start_service() {
   config_load tailscale
   config_get_bool std_out "settings" log_stdout 1
   config_get_bool std_err "settings" log_stderr 1
-  config_get port "settings" port 41641
+  config_get port "settings" port
   config_get state_file "settings" state_file /etc/tailscale/tailscaled.state
   config_get fw_mode "settings" fw_mode nftables
 
   /usr/sbin/tailscaled --cleanup
+
+  # Never the shared default port 41641 (several devices behind one public address
+  # need different ports). The image helper picks and stores one. Without it, pick one
+  # here: tailscaled is a management path and always starts, even if uci cannot store it.
+  if ! port_usable "$port"; then
+    [ -r /usr/lib/wrt-vpn/invariants.sh ] && . /usr/lib/wrt-vpn/invariants.sh &&
+      wrt_vpn_tailscale_port
+    port=$(uci -q get tailscale.settings.port)
+    if ! port_usable "$port"; then
+      port=$(random_port)
+      [ -f /etc/config/tailscale ] || : > /etc/config/tailscale
+      uci -q get tailscale.settings >/dev/null || uci set tailscale.settings=settings
+      uci set "tailscale.settings.port=$port" && uci commit tailscale ||
+        logger -t tailscale "port $port could not be stored"
+      logger -t tailscale "tailscale.settings.port was not usable: using $port"
+    fi
+  fi
 
   # Make sure the ts-exit policy rules exist before tailscaled can install
   # rule 5270 (harmless when wrt-ts-exit is absent).

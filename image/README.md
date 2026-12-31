@@ -1,6 +1,6 @@
 # image: generic OpenWrt image for the Xiaomi Mi Router 3G
 
-Recipe and checks for one image (OpenWrt 25.12.6, `ramips/mt7621`, profile
+Recipe and checks for one image (OpenWrt 25.12.7, `ramips/mt7621`, profile
 `xiaomi_mi-router-3g`) that every router of the fleet is flashed with. Everything
 router-specific comes later from a per-router bundle. Design and contracts:
 [docs/plans/image-recipe.md](../docs/plans/image-recipe.md) and
@@ -39,7 +39,7 @@ Every delivery path of a per-router bundle (`sysupgrade -n -f`, LuCI "Restore ba
 | Piece | Role |
 | --- | --- |
 | `/etc/init.d/wrt-vpn-early` (START=15) | recovers an interrupted apply or restore from the journals, arms the confirm timer, runs the image invariants, writes the root password hash, enables the services of `/etc/wrt-vpn/enabled-services`, starts newly enabled QMI reset and mwan3 before network, and disables the other image services |
-| `/usr/lib/wrt-vpn/invariants.sh` | dropbear key-only, time zone, `wrt_vpn_wan_ssh` rule; shared by `wrt-vpn-early` and `90-wrt-vpn-defaults` |
+| `/usr/lib/wrt-vpn/invariants.sh` | dropbear key-only, time zone, `wrt_vpn_wan_ssh` rule, a Tailscale port other than the shared default 41641 (picked once in 20000-29999 and stored in uci; a configured port is kept; the port in use is remembered in `/etc/wrt-vpn/tailscale-port`, and a `force-derp` snippet still naming 41641 is changed to it); shared by `wrt-vpn-early` and `90-wrt-vpn-defaults` |
 | `/etc/init.d/wrt-vpn-services` (START=99) | starts listed services that are not running (one-shot `wrt-ts-exit` every boot), stops disabled ones, restarts dnsmasq after `wrt-dns`, Tailscale enrolment and `tailscale set` loop |
 | `/usr/sbin/wrt-bundle-apply` | validates, backs up, stages and confirms/rolls back a bundle (below) |
 
@@ -57,7 +57,7 @@ Tests: `image/tests/run-tests` (needs docker; run by CI before the build) runs t
 first-boot defaults script, `wrt-vpn-early`, `wrt-vpn-services` and `wrt-bundle-apply`
 (validation, apply, journals, confirm timer, rollback; archives from
 `image/tests/make-fixtures` and the golden bundle of `tooling/bundle`) in an OpenWrt
-25.12.6 rootfs container, and checks the version rule of `build-image`. The version is never
+25.12.7 rootfs container, and checks the version rule of `build-image`. The version is never
 found from HEAD's tags: the workflow passes the `img-*` tag as `IMAGE_VERSION`.
 
 Boot test: `image/tests/qemu/run-boot-test` (CI job `boot-test`) builds a malta/le image from

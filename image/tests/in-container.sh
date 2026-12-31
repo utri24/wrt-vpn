@@ -236,11 +236,101 @@ echo NeedsLogin > /tmp/ts.state
 PATH=/tmp/fakebin:$PATH tsloop
 ! grep -q '^up' /tmp/ts.calls && ! grep -q '^set' /tmp/ts.calls && ok "tailscale: needs login without a key: nothing run" || fail "tailscale acted without a key"
 echo Running > /tmp/ts.state
-printf 'config settings settings\n\toption port 41641\n' > /etc/config/tailscale
+printf 'config settings settings\n\toption port 41650\n' > /etc/config/tailscale
 PATH=/tmp/fakebin:$PATH tsloop
 ! grep -q '^set' /tmp/ts.calls 2>/dev/null && ok "tailscale: no prefs section (router without bundle prefs): tailscale set is not run, exit node kept" || fail "tailscale set ran without a prefs section: $(tr '\n' '|' < /tmp/ts.calls)"
 unset WRT_TS_LOOP_INTERVAL WRT_TS_LOOP_TRIES
 rm -f /usr/sbin/tailscale /tmp/ts.* /tmp/fakebin/netstat /etc/config/tailscale
+
+# ------------------------------------------------------------ Tailscale UDP port
+tsport() { uci -q get tailscale.settings.port; }
+in_range() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -ge 20000 ] && [ "$1" -le 29999 ]; }
+pick() { sh -c '. /usr/lib/wrt-vpn/invariants.sh; wrt_vpn_tailscale_port' >/dev/null 2>&1; }
+TSF=/etc/wrt-vpn/tailscale-port
+tsconf() { rm -f "$TSF"; printf 'config settings settings\n%b' "$1" > /etc/config/tailscale; }
+expect "image tailscale config ships no port" sh -c '! grep -q "option port" /files/etc/config/tailscale'
+for c in '' "\toption port ''\n" "\toption port '41641'\n" "\toption port 'x'\n"; do
+	tsconf "$c"; pick
+	in_range "$(tsport)" && [ "$(cat "$TSF")" = "$(tsport)" ] && ok "tailscale port: picked for [$c]" || fail "no port picked for [$c]: $(tsport)"
+done
+p=$(tsport); cp /etc/config/tailscale /tmp/ts.conf; pick
+[ "$(tsport)" = "$p" ] && cmp -s /etc/config/tailscale /tmp/ts.conf && ok "tailscale port: second run changes nothing" || fail "port changed on the second run"
+printf 'config settings settings\n' > /etc/config/tailscale; pick
+[ "$(tsport)" = "$p" ] && ok "tailscale port: a replaced config without a port gets the same port again" || fail "port not remembered: $(tsport) != $p"
+tsconf "\toption port '41651'\n"; pick
+[ "$(tsport)" = 41651 ] && [ "$(cat "$TSF" 2>/dev/null)" = 41651 ] && ok "tailscale port: a configured port is kept and remembered" || fail "configured port: uci $(tsport), saved $(cat "$TSF" 2>/dev/null)"
+printf 'config settings settings\n' > /etc/config/tailscale; pick
+[ "$(tsport)" = 41651 ] && ok "tailscale port: a later config without a port gets the configured one again" || fail "configured port not remembered: $(tsport)"
+tsconf "\toption port '41651'\n"; pick
+[ "$(cat "$TSF" 2>/dev/null)" = 41651 ] && ok "tailscale port: a missing saved file is repaired" || fail "saved file not repaired"
+echo 20005 > "$TSF"; pick
+[ "$(tsport)" = 41651 ] && [ "$(cat "$TSF")" = 41651 ] && ok "tailscale port: the configured port wins over the saved one" || fail "saved file: $(cat "$TSF"), uci $(tsport)"
+ino=$(ls -i "$TSF" 2>/dev/null); pick
+[ -n "$ino" ] && [ "$(ls -i "$TSF")" = "$ino" ] && [ ! -e "$TSF.tmp" ] && ok "tailscale port: an unchanged saved file is not rewritten" || fail "saved file rewritten or missing"
+# the relay-only snippet of an upgraded router still names the old default
+NFT=/etc/nftables.d/10-tailscale-force-derp.nft
+mkdir -p /etc/nftables.d
+snippet() { # <comment port> <sport>
+	printf '# UDP sport %s\n\tip daddr @hub udp sport %s counter accept\n\toifname "wan" udp sport %s counter drop\n\tudp dport 41641 udp sport %s0 accept\n' "$1" "$2" "$2" 41641
+}
+for c in '' "\toption port '41641'\n"; do
+	tsconf "$c"; snippet 41641 41641 > "$NFT"; pick
+	p=$(tsport)
+	# only the exact number after "udp sport": the comment, dport and 416410 stay
+	snippet 41641 "$p" > /tmp/nft.want
+	in_range "$p" && cmp -s "$NFT" /tmp/nft.want && [ ! -e "$NFT.tmp" ] && ok "tailscale port: the snippet follows the picked port [$c]" || fail "snippet not rewritten [$c]: $(tr '\n' '|' < "$NFT")"
+done
+# interrupted after the uci commit: the next call fixes the snippet
+tsconf "\toption port '41651'\n"; snippet 41641 41641 > "$NFT"; pick
+snippet 41641 41651 > /tmp/nft.want
+cmp -s "$NFT" /tmp/nft.want && ok "tailscale port: a leftover 41641 snippet is fixed on a later call" || fail "leftover snippet not fixed"
+tsconf ''; snippet 41649 41649 > "$NFT"; cp "$NFT" /tmp/nft.want; ino=$(ls -i "$NFT"); pick
+cmp -s "$NFT" /tmp/nft.want && [ "$(ls -i "$NFT")" = "$ino" ] && ok "tailscale port: a snippet with another port is untouched" || fail "snippet changed"
+rm -f "$NFT"; tsconf ''; pick
+in_range "$(tsport)" && [ ! -e "$NFT" ] && ok "tailscale port: no snippet is fine" || fail "no-snippet case failed"
+rm -f /tmp/nft.want
+# 20000 (0x4E20) is bound: it is skipped
+mkdir -p /tmp/tsnet
+tsconf ''
+sh -c '. /usr/lib/wrt-vpn/invariants.sh
+	cat() { case "$1" in /proc/net/udp) printf "  sl  local_address rem_address\n   1: 00000000:4E20 00000000:0000 07\n" ;; *) command cat "$@" ;; esac; }
+	_ts_port_random() { if [ -e /tmp/tsnet/n ]; then echo 20001; else : > /tmp/tsnet/n; echo 20000; fi; }
+	wrt_vpn_tailscale_port' >/dev/null 2>&1
+[ "$(tsport)" = 20001 ] && ok "tailscale port: a bound port is skipped" || fail "bound port not skipped: $(tsport)"
+tsconf ''; rm -f /etc/config/tailscale
+pick
+in_range "$(tsport)" && ok "tailscale port: a missing config file is created" || fail "no config created"
+# the init never starts tailscaled on 41641 and asks for a port first
+tsconf "\toption port '41641'\n"
+cp /usr/lib/wrt-vpn/invariants.sh /tmp/invariants.keep
+printf '#!/bin/sh\nexit 0\n' > /usr/sbin/tailscaled; chmod 755 /usr/sbin/tailscaled
+tsinit() {
+	sh -c '. /lib/functions.sh
+		config_load() { :; }
+		config_get() { case "$3" in port) eval "$1=\$(uci -q get tailscale.settings.port)" ;; *) eval "$1=\$4" ;; esac; }
+		config_get_bool() { eval "$1=\$4"; }
+		procd_open_instance() { :; }; procd_close_instance() { :; }; procd_set_param() { :; }
+		procd_append_param() { echo "$*"; }
+		[ -z "$1" ] || uci() { case "$*" in *commit*) return 1 ;; esac; command uci "$@"; }
+		. /templates/tailscale-control-proxy/tailscale.init; start_service' sh "$@" 2>/dev/null
+}
+out=$(tsinit)
+p=$(tsport)
+in_range "$p" && echo "$out" | grep -qx "command --port $p" && ok "tailscale init: 41641 is replaced before tailscaled starts" || fail "init port handling: $p / $out"
+# without the image helper (the template installed by hand) tailscaled still starts
+rm -f /usr/lib/wrt-vpn/invariants.sh
+passed() { echo "$1" | sed -n 's/^command --port //p'; }
+for c in 41641 0 70000; do
+	tsconf "\toption port '$c'\n"; out=$(tsinit); p=$(passed "$out")
+	in_range "$p" && [ "$(tsport)" = "$p" ] && ok "tailscale init: no helper and port $c: starts with a new port, stored in uci" || fail "init without a helper, port $c: passed '$p', uci $(tsport)"
+done
+p=$(tsport); out=$(tsinit)
+in_range "$p" && [ "$(passed "$out")" = "$p" ] && ok "tailscale init: a second start keeps the port" || fail "second start: passed '$(passed "$out")', uci $p"
+tsconf "\toption port '41641'\n"; out=$(tsinit commit-fails); p=$(passed "$out")
+in_range "$p" && ok "tailscale init: starts with a new port when uci commit fails" || fail "commit failing: passed '$p'"
+uci -q revert tailscale
+cp /tmp/invariants.keep /usr/lib/wrt-vpn/invariants.sh
+rm -rf /usr/sbin/tailscaled /tmp/tsnet /tmp/ts.conf /tmp/invariants.keep "$TSF" /etc/config/tailscale
 
 # ---------------------------------------------------------- ts-exit health recovery
 mkdir -p /tmp/ts-health-bin /var/run

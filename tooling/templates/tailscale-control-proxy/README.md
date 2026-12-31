@@ -63,7 +63,9 @@ init already pointed at `:1083`, so it needed no restart.
    `nftables`). If the old init hardcoded a mode, set it in UCI first. lab1 needed
    `uci set tailscale.settings.fw_mode=auto`.
 4. Back up `/etc/init.d/tailscale`, install the template, and restart tailscaled
-   from a path that doesn't depend on Tailscale (`<router>-utri`).
+   from a path that doesn't depend on Tailscale (`<router>-utri`). An unset or 41641
+   `tailscale.settings.port` is replaced by a random one, stored in uci: set it first if a
+   firewall rule or port forward names a port.
 
 ## Verify
 

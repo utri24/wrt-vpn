@@ -4,6 +4,7 @@
   "image": "img-0.2.0",
   "identity": "fresh",
   "authorized_keys_file": "authorized_keys",
+  "root_password_file": "root-password-hash",
   "wan": {"proto": "dhcp", "macaddr": "02:00:00:00:00:12", "metric": 100, "peerdns": false, "dns": ["1.1.1.1", "9.9.9.9"]},
   "modem": {
     "proto": "qmi", "device": "/dev/cdc-wdm0", "interface": "lte", "metric": 500,

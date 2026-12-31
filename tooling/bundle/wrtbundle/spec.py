@@ -285,7 +285,8 @@ def network_namespace_errors(spec):
 
 def metric_errors(spec):
     """Main-table default routes: wan (netifd default metric 0 when unset) must win over the
-    modem and over any STA that carries a default route."""
+    modem. A STA that carries a default route is behind wan, unless the spec gives both
+    metrics and the STA's is lower: the client network is preferred, the cable is backup."""
     errs = []
     wan_metric = spec.get("wan", {}).get("metric", 0)
     m = spec.get("modem")
@@ -293,8 +294,11 @@ def metric_errors(spec):
         errs.append("modem.metric: must be above wan.metric (%s) so that wan is preferred in the main table"
                     % ("given" if "metric" in spec.get("wan", {}) else "default 0"))
     for band, i, sta in sta_entries(spec):
-        if sta.get("defaultroute", True) and sta.get("metric", STA_DEFAULT_METRIC) <= wan_metric:
-            errs.append("wifi.%s.sta[%d].metric: must be above wan.metric, or set defaultroute false" % (band, i))
+        metric = sta.get("metric", STA_DEFAULT_METRIC)
+        preferred = "metric" in sta and "metric" in spec.get("wan", {}) and metric < wan_metric
+        if sta.get("defaultroute", True) and metric <= wan_metric and not preferred:
+            errs.append("wifi.%s.sta[%d].metric: must be above wan.metric, below it with both metrics given, "
+                        "or set defaultroute false" % (band, i))
     return errs
 
 
@@ -445,6 +449,17 @@ def check_semantics(spec):
         errs.append("tailscale.auth_key_file: only used with identity fresh")
     if "hub" in spec and ("short_id" in spec["hub"]) == ("short_id_file" in spec["hub"]):
         errs.append("hub: specify exactly one of short_id and short_id_file")
+    allow_empty = spec.get("allow_empty_root_password", False)
+    if "root_password_file" in spec and allow_empty:
+        errs.append("allow_empty_root_password: not together with root_password_file")
+    if "root_password_file" not in spec and not allow_empty:
+        errs.append("root_password_file: required (a clean flash has no root password); "
+                    "set allow_empty_root_password true to build without it")
+    ts = spec.get("tailscale", {})
+    if ts.get("port") == 41641:
+        errs.append("tailscale.port: 41641 is the shared default; give another port or omit it")
+    if ts.get("force_derp") and "port" not in ts:
+        errs.append("tailscale.port: required with force_derp (the nft snippet names it)")
     if "tailscale" in spec and "hub" not in spec:
         errs.append("tailscale: needs the hub section (xray-ts forwards to the main Xray)")
     if "tailscale" in spec and "hub" in spec and "ts_nano_uuid_file" not in spec["hub"]:
