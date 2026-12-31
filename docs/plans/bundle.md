@@ -120,6 +120,8 @@ JSON (stdlib only; no YAML dependency). Top-level keys, each optional unless mar
   `channel`, `country`; `disabled`.
 - `root_password_file` (hash written to `/etc/shadow` root line only). Omitted means
   "leave the current root password unchanged"; there is no way to clear it by bundle.
+  The builder refuses to omit it unless the spec sets `allow_empty_root_password: true`,
+  because a clean flash has no root password.
 - `authorized_keys_file` (REQUIRED: the operator's way in over WAN and the relay).
 - `serial` (REQUIRED): `YYYY-MM-DD.N`; `bundle-info.created` = that date at 00:00 UTC
   plus N seconds, used as the tar member mtime.

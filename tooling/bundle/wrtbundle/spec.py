@@ -449,6 +449,12 @@ def check_semantics(spec):
         errs.append("tailscale.auth_key_file: only used with identity fresh")
     if "hub" in spec and ("short_id" in spec["hub"]) == ("short_id_file" in spec["hub"]):
         errs.append("hub: specify exactly one of short_id and short_id_file")
+    allow_empty = spec.get("allow_empty_root_password", False)
+    if "root_password_file" in spec and allow_empty:
+        errs.append("allow_empty_root_password: not together with root_password_file")
+    if "root_password_file" not in spec and not allow_empty:
+        errs.append("root_password_file: required (a clean flash has no root password); "
+                    "set allow_empty_root_password true to build without it")
     ts = spec.get("tailscale", {})
     if ts.get("port") == 41641:
         errs.append("tailscale.port: 41641 is the shared default; give another port or omit it")

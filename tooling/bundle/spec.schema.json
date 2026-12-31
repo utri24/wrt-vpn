@@ -267,6 +267,9 @@
   "root_password_file": {
    "$ref": "#/definitions/secret_file"
   },
+  "allow_empty_root_password": {
+   "$ref": "#/definitions/bool"
+  },
   "wan": {
    "type": "object",
    "properties": {

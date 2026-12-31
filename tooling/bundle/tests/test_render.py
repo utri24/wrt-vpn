@@ -212,6 +212,27 @@ class Files(support.Workdir):
                          ["reverse_ssh", "wrt-dns", "xray-ts", "tailscale", "wrt-ts-exit", "xray", "wrt-priority2", "wrt-capture", "wrt-dns-vpn-endpoint"])
         self.assertEqual(files["etc/wrt-endpoint/target"][0], b"/etc/xray/config.json xray 1081 19090\n")
 
+    def test_root_password_is_required(self):
+        missing = mutated(support.golden_spec(), ("root_password_file", DELETE))
+        for spec, msg in ((missing, "root_password_file: required"),
+                          (mutated(missing, ("allow_empty_root_password", False)), "root_password_file: required"),
+                          (mutated(support.golden_spec(), ("allow_empty_root_password", True)),
+                           "allow_empty_root_password: not together with root_password_file")):
+            with self.assertRaises(BundleError) as cm:
+                self.build(spec)
+            self.assertIn(msg, str(cm.exception))
+
+    def test_allow_empty_root_password(self):
+        spec = mutated(support.golden_spec(), ("root_password_file", DELETE), ("allow_empty_root_password", True))
+        self.assertNotIn("etc/wrt-vpn/root-password-hash", self.build(spec).files)
+        for name, s, warns in (("no-hash.tgz", spec, True), ("hash.tgz", support.golden_spec(), False)):
+            rc, _out, err = self.cli_build(s, name)
+            self.assertEqual(rc, 0, err)
+            rc, out, err = self.cli("check", os.path.join(self.tmp, name))
+            self.assertEqual(rc, 0, err)
+            self.assertIn("check: ok", out)
+            self.assertEqual("WARNING: no root password hash" in err, warns, name)
+
     def test_tailscale_port(self):
         files = self.build(mutated(support.golden_spec(), ("tailscale.port", DELETE), ("tailscale.force_derp", False))).files
         text = files["etc/config/tailscale"][0].decode()
@@ -248,7 +269,7 @@ class Files(support.Workdir):
         self.assertEqual(sorted(files), ["etc/config/dhcp", "etc/config/dropbear", "etc/config/firewall", "etc/config/network",
                                          "etc/config/reverse_ssh", "etc/config/system", "etc/dropbear/authorized_keys",
                                          "etc/ssh/utri-control/id_ed25519", "etc/ssh/utri-control/known_hosts",
-                                         "etc/wrt-vpn/enabled-services"])
+                                         "etc/wrt-vpn/enabled-services", "etc/wrt-vpn/root-password-hash"])
         self.assertEqual(files["etc/wrt-vpn/enabled-services"][0], b"reverse_ssh\n")
         self.assertIn("option port '22'", files["etc/config/reverse_ssh"][0].decode())
 

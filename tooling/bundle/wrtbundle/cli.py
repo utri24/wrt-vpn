@@ -99,6 +99,8 @@ def cmd_check(args):
         print("router: %s  serial: %s  image: %s (min %s)  identity: %s" % (
             info.get("router"), info.get("serial"), info.get("image"), info.get("image_min"), info.get("identity")))
         print("content_sha256: %s" % info.get("content_sha256"))
+    if members and "etc/wrt-vpn/root-password-hash" not in members:
+        print("WARNING: no root password hash: after a clean flash root has an empty password", file=sys.stderr)
     for p in problems:
         print("PROBLEM: " + p, file=sys.stderr)
     if problems:
