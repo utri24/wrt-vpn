@@ -73,12 +73,11 @@ func TestOpenCommandOrder(t *testing.T) {
 			"ip link set dev wgvpn down",
 			"wg show wgvpn peers",
 			"wg set wgvpn listen-port PORT private-key " + e.cfg.PrivateKeyFile,
-			"opener PORT",
 		}
 	}
 	up := []string{"ip link set dev wgvpn up", "ip route replace default dev wgvpn table 7870"}
 	for m, tail := range map[wgtun.Method][]string{
-		wgtun.Direct: append([]string{set + " endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 25"}, up...),
+		wgtun.Direct: append([]string{"opener PORT", set + " endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 25"}, up...),
 		wgtun.Carried: append(append([]string{set + " endpoint 127.0.0.1:19300 persistent-keepalive 25"}, up...),
 			"wg show wgvpn latest-handshakes",
 			set+" endpoint 192.0.2.1:51820 persistent-keepalive 0",
@@ -109,9 +108,10 @@ func TestCarriedOpen(t *testing.T) {
 	if dst, ok := e.k.TunnelDst(e.cfg.Interface); !ok || dst != hubEndpoint {
 		t.Fatalf("tunnel to %v %v", dst, ok)
 	}
-	// Opener to the hub, handshake to the carrier, then the hub.
+	// No opener: the handshake to the carrier, then the hub.
 	p := e.k.Packets
-	if len(p) < 3 || !p[0].Opener || p[0].Dst != hubEndpoint || p[1].Dst != carrier || p[len(p)-1].Dst != hubEndpoint || !e.k.CarriedPort(f.Port) {
+	opener := slices.ContainsFunc(p, func(q wgfake.Packet) bool { return q.Opener })
+	if opener || len(p) < 2 || p[0].Dst != carrier || p[len(p)-1].Dst != hubEndpoint || !e.k.CarriedPort(f.Port) {
 		t.Fatalf("packets %+v", p)
 	}
 	e.clean(t)
@@ -178,6 +178,7 @@ func TestCarriedHandshakeLimit(t *testing.T) {
 			if strings.Contains(err.Error(), "192.0.2.1") || strings.Contains(err.Error(), wgfake.PeerKey) {
 				t.Fatalf("error %q", err)
 			}
+			e.noHubPacket(t)
 			e.noLeak(t)
 			e.clean(t)
 		})
@@ -199,6 +200,7 @@ func TestCarriedAddressChangeBeforeMove(t *testing.T) {
 	if strings.Contains(err.Error(), "203.0.113.7") || strings.Contains(err.Error(), "192.0.2.1") {
 		t.Fatalf("error names an address: %q", err)
 	}
+	e.noHubPacket(t)
 	e.clean(t)
 }
 
@@ -214,6 +216,7 @@ func TestCarriedCancelledDuringWait(t *testing.T) {
 	if e.link().Up || e.moved() {
 		t.Fatal("link up or moved")
 	}
+	e.noHubPacket(t)
 	e.clean(t)
 }
 
@@ -321,10 +324,105 @@ func TestCarriedWithoutCarrier(t *testing.T) {
 	}
 }
 
+// A command that fails before the move leaves nothing sent to the hub.
 func TestCarriedOpenFaults(t *testing.T) {
+	var sent, called int // before the open under test
 	faultRun(t,
-		func(e *env) error { _, err := e.openCarried(ctx); return err },
-		openFaultCheck)
+		func(e *env) error {
+			sent, called = len(e.k.Packets), len(e.k.Calls)
+			_, err := e.openCarried(ctx)
+			return err
+		},
+		func(t *testing.T, e *env, at, down int, wasUp bool, err error) {
+			openFaultCheck(t, e, at, down, wasUp, err)
+			e.nothingToHubBeforeMove(t, called, sent)
+		})
+}
+
+// nothingToHubBeforeMove looks at the carried open that began after the first
+// called commands and sent packets: no opener, and unless the move was tried,
+// nothing from its port to the hub.
+func (e *env) nothingToHubBeforeMove(t *testing.T, called, sent int) {
+	t.Helper()
+	port, moved := 0, false
+	for _, c := range e.k.Calls[called:] {
+		f := strings.Fields(c)
+		switch {
+		case f[0] == "opener":
+			t.Fatalf("carried open sent %q", c)
+		case len(f) > 4 && f[3] == "listen-port":
+			port, _ = strconv.Atoi(f[4])
+		case strings.Contains(c, "endpoint "+hubEndpoint.String()):
+			moved = true
+		}
+	}
+	for _, p := range e.k.Packets[sent:] {
+		if !moved && p.Port == port && p.Dst != carrier {
+			t.Fatalf("sent to the hub before the move: %+v", p)
+		}
+	}
+}
+
+// noHubPacket: everything sent so far went to the carrier.
+func (e *env) noHubPacket(t *testing.T) {
+	t.Helper()
+	for _, p := range e.k.Packets {
+		if p.Opener || p.Dst != carrier {
+			t.Fatalf("sent to the hub: %+v", e.k.Packets)
+		}
+	}
+}
+
+// The model's W2 for carried flows, on a flow made by hand.
+func TestFakeCarriedContracts(t *testing.T) {
+	const peer = "set wgvpn peer " + wgfake.PeerKey
+	wg := func(t *testing.T, e *env, args string) {
+		t.Helper()
+		if _, code, err := e.k.Exec(ctx, "wg", strings.Fields(args)...); code != 0 || err != nil {
+			t.Fatalf("%s: %d %v", args, code, err)
+		}
+	}
+	for _, tc := range []struct {
+		name                 string
+		opener, dead, noData bool
+		want                 string
+	}{
+		{name: "clean"},
+		{name: "opener", opener: true, noData: true, want: "W2: opener from the carried port"},
+		{name: "initiation before the move", dead: true, want: "W2: handshake initiation to the hub"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			port := e.open(t).Port + 1 // never the port of the direct flow
+			e.k.CarrierDead = tc.dead
+			if _, _, err := e.k.Exec(ctx, "ip", "link", "set", "dev", "wgvpn", "down"); err != nil {
+				t.Fatal(err)
+			}
+			wg(t, e, peer+" remove")
+			wg(t, e, "set wgvpn listen-port "+strconv.Itoa(port)+" private-key "+e.cfg.PrivateKeyFile)
+			if tc.opener {
+				if err := e.k.Send(ctx, port, hubEndpoint); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wg(t, e, peer+" endpoint "+carrier.String()+" persistent-keepalive 25")
+			for _, args := range []string{"link set dev wgvpn up", "route replace default dev wgvpn table 7870"} {
+				if _, _, err := e.k.Exec(ctx, "ip", strings.Fields(args)...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wg(t, e, peer+" endpoint "+hubEndpoint.String()+" persistent-keepalive 0")
+			wg(t, e, peer+" endpoint "+hubEndpoint.String()+" persistent-keepalive 25")
+			wg(t, e, peer+" endpoint "+hubEndpoint.String()+" allowed-ips 0.0.0.0/0")
+			v := e.k.Violations()
+			if tc.want == "" && len(v) != 0 || tc.want != "" && (len(v) == 0 || !strings.HasPrefix(v[0], tc.want)) {
+				t.Fatalf("violations %q, want %q", v, tc.want)
+			}
+			if _, _, ok := e.k.Flow(); ok == tc.noData {
+				t.Fatalf("flow carries data: %v", ok)
+			}
+		})
+	}
 }
 
 // killed stops the process after left commands: nothing after that runs, the
@@ -377,7 +475,7 @@ func TestCarriedKilledAtEachStep(t *testing.T) {
 	for at := range total {
 		for _, next := range []wgtun.Method{wgtun.Direct, wgtun.Carried} {
 			e, k := setup()
-			before := len(e.k.Calls)
+			before, sent := len(e.k.Calls), len(e.k.Packets)
 			k.left = at
 			if err := run(e, k); err == nil {
 				t.Fatalf("killed after %d commands, open succeeded", at)
@@ -385,6 +483,7 @@ func TestCarriedKilledAtEachStep(t *testing.T) {
 			moved := slices.ContainsFunc(e.k.Calls[before:], func(c string) bool {
 				return strings.Contains(c, "endpoint "+hubEndpoint.String()+" allowed-ips")
 			})
+			e.nothingToHubBeforeMove(t, before, sent)
 			if dst, ok := e.k.TunnelDst(e.cfg.Interface); ok && dst == carrier && !moved {
 				t.Fatalf("killed after %d: routed packets go to the carrier", at)
 			}

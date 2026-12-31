@@ -111,8 +111,8 @@ func TestWGAdoptedFlowCountsAsDirect(t *testing.T) {
 	w.wantOpens(wgtun.Carried)
 }
 
-// slowWait runs until a carried open waits for its handshake, with the waits
-// on the loop's clock and its opener held until after.
+// carriedAfter runs until a carried open waits for its handshake, with the
+// waits on the loop's clock and the open held for hold before that.
 func (w *wgEnv) carriedAfter(hold time.Duration, during func()) {
 	w.t.Helper()
 	release := make(chan struct{})

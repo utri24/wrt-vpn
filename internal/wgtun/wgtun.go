@@ -47,7 +47,7 @@ const (
 	// Direct gives the peer the hub endpoint at once.
 	Direct Method = iota
 	// Carried makes the handshake through the loopback carrier and then moves
-	// the flow to the hub endpoint.
+	// the flow to the hub endpoint. It sends no opener.
 	Carried
 )
 
