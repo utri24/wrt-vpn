@@ -258,7 +258,37 @@ p=$(tsport); cp /etc/config/tailscale /tmp/ts.conf; pick
 printf 'config settings settings\n' > /etc/config/tailscale; pick
 [ "$(tsport)" = "$p" ] && ok "tailscale port: a replaced config without a port gets the same port again" || fail "port not remembered: $(tsport) != $p"
 tsconf "\toption port '41651'\n"; pick
-[ "$(tsport)" = 41651 ] && [ ! -e "$TSF" ] && ok "tailscale port: a configured port is kept" || fail "configured port changed: $(tsport)"
+[ "$(tsport)" = 41651 ] && [ "$(cat "$TSF" 2>/dev/null)" = 41651 ] && ok "tailscale port: a configured port is kept and remembered" || fail "configured port: uci $(tsport), saved $(cat "$TSF" 2>/dev/null)"
+printf 'config settings settings\n' > /etc/config/tailscale; pick
+[ "$(tsport)" = 41651 ] && ok "tailscale port: a later config without a port gets the configured one again" || fail "configured port not remembered: $(tsport)"
+tsconf "\toption port '41651'\n"; pick
+[ "$(cat "$TSF" 2>/dev/null)" = 41651 ] && ok "tailscale port: a missing saved file is repaired" || fail "saved file not repaired"
+echo 20005 > "$TSF"; pick
+[ "$(tsport)" = 41651 ] && [ "$(cat "$TSF")" = 41651 ] && ok "tailscale port: the configured port wins over the saved one" || fail "saved file: $(cat "$TSF"), uci $(tsport)"
+ino=$(ls -i "$TSF" 2>/dev/null); pick
+[ -n "$ino" ] && [ "$(ls -i "$TSF")" = "$ino" ] && [ ! -e "$TSF.tmp" ] && ok "tailscale port: an unchanged saved file is not rewritten" || fail "saved file rewritten or missing"
+# the relay-only snippet of an upgraded router still names the old default
+NFT=/etc/nftables.d/10-tailscale-force-derp.nft
+mkdir -p /etc/nftables.d
+snippet() { # <comment port> <sport>
+	printf '# UDP sport %s\n\tip daddr @hub udp sport %s counter accept\n\toifname "wan" udp sport %s counter drop\n\tudp dport 41641 udp sport %s0 accept\n' "$1" "$2" "$2" 41641
+}
+for c in '' "\toption port '41641'\n"; do
+	tsconf "$c"; snippet 41641 41641 > "$NFT"; pick
+	p=$(tsport)
+	# only the exact number after "udp sport": the comment, dport and 416410 stay
+	snippet 41641 "$p" > /tmp/nft.want
+	in_range "$p" && cmp -s "$NFT" /tmp/nft.want && [ ! -e "$NFT.tmp" ] && ok "tailscale port: the snippet follows the picked port [$c]" || fail "snippet not rewritten [$c]: $(tr '\n' '|' < "$NFT")"
+done
+# interrupted after the uci commit: the next call fixes the snippet
+tsconf "\toption port '41651'\n"; snippet 41641 41641 > "$NFT"; pick
+snippet 41641 41651 > /tmp/nft.want
+cmp -s "$NFT" /tmp/nft.want && ok "tailscale port: a leftover 41641 snippet is fixed on a later call" || fail "leftover snippet not fixed"
+tsconf ''; snippet 41649 41649 > "$NFT"; cp "$NFT" /tmp/nft.want; ino=$(ls -i "$NFT"); pick
+cmp -s "$NFT" /tmp/nft.want && [ "$(ls -i "$NFT")" = "$ino" ] && ok "tailscale port: a snippet with another port is untouched" || fail "snippet changed"
+rm -f "$NFT"; tsconf ''; pick
+in_range "$(tsport)" && [ ! -e "$NFT" ] && ok "tailscale port: no snippet is fine" || fail "no-snippet case failed"
+rm -f /tmp/nft.want
 # 20000 (0x4E20) is bound: it is skipped
 mkdir -p /tmp/tsnet
 tsconf ''
