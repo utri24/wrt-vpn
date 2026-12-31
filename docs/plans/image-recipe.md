@@ -4,7 +4,7 @@ Status: draft for review, 2026-12-19. Parent: #1 (custom images + bundle bootstr
 
 ## Goal
 
-One generic OpenWrt 25.12.6 image for the Xiaomi Mi Router 3G (`ramips/mt7621`,
+One generic OpenWrt 25.12.7 image for the Xiaomi Mi Router 3G (`ramips/mt7621`,
 profile `xiaomi_mi-router-3g`), built by ImageBuilder in GitHub Actions from this
 repository and published as a public GitHub Release. Every router of the fleet is
 flashed with the same image; everything router-specific (keys, passwords, UUIDs,
@@ -21,7 +21,7 @@ bundle (#1 step 3, not part of this plan).
 ## Decisions already made by the owner
 
 1. Public repo, public releases, no download token.
-2. Mi Router 3G only, OpenWrt 25.12.6.
+2. Mi Router 3G only, OpenWrt 25.12.7.
 3. Official binaries, pinned by version and sha256 in the recipe, never committed:
    - Xray 26.11.9, `Xray-linux-mips32le.zip`, entry `xray_softfloat` installed as
      `/usr/bin/xray` (the hard-float `xray` entry crashes on MT7621);
@@ -114,7 +114,7 @@ init's address match is not kept. The lab preflight runs the NEW template (copie
 
 | Input | Pin |
 |---|---|
-| ImageBuilder `openwrt-imagebuilder-25.12.6-ramips-mt7621.Linux-x86_64.tar.zst` | sha256 `4c8b3874b686077372839bc246d5f40e822a0082747dfbb181940e158089c2d5` (from the release `sha256sums`) |
+| ImageBuilder `openwrt-imagebuilder-25.12.7-ramips-mt7621.Linux-x86_64.tar.zst` | sha256 `942550b7cbc6bb891701e2c1bac2861515b0b3364df49c5af2466659b496bd3a` (from the release `sha256sums`) |
 | Xray zip | zip sha256 from the GitHub release digest, plus the extracted `xray_softfloat` sha256 above |
 | Tailscale tgz | sha256 from `pkgs.tailscale.com` (`.sha256` next to the tarball), pinned in the file |
 | Go toolchain | the official `golang:<exact version>` container image pinned by digest (`GO_IMAGE=golang:1.24.N@sha256:…` in `pins.env`); `build-image` runs `make build` inside it. The toolchain does not enter the image; the controller binary's sha256 is recorded in the release. |

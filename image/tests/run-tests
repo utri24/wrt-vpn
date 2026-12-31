@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Regression tests for the image-owned scripts, run in an OpenWrt 25.12.6 rootfs
+# Regression tests for the image-owned scripts, run in an OpenWrt 25.12.7 rootfs
 # container (real uci, ucode, rc.common). Needs docker. The container image is a
 # test tool only; it never enters the image.
 #   image/tests/run-tests
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-ROOTFS_IMAGE=openwrt/rootfs@sha256:14401c04218c2e0da0448f099710ada2460636a92395f353351cc616cf3f67af
+ROOTFS_IMAGE=openwrt/rootfs@sha256:3701c47b037306375f9ef3c3276bf99e6200b1fbb8dba58c393605482191543c
 
 # build-image version rule: the tag is passed explicitly, never found from HEAD.
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT

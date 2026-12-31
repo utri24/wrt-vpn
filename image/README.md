@@ -1,6 +1,6 @@
 # image: generic OpenWrt image for the Xiaomi Mi Router 3G
 
-Recipe and checks for one image (OpenWrt 25.12.6, `ramips/mt7621`, profile
+Recipe and checks for one image (OpenWrt 25.12.7, `ramips/mt7621`, profile
 `xiaomi_mi-router-3g`) that every router of the fleet is flashed with. Everything
 router-specific comes later from a per-router bundle. Design and contracts:
 [docs/plans/image-recipe.md](../docs/plans/image-recipe.md) and
@@ -57,7 +57,7 @@ Tests: `image/tests/run-tests` (needs docker; run by CI before the build) runs t
 first-boot defaults script, `wrt-vpn-early`, `wrt-vpn-services` and `wrt-bundle-apply`
 (validation, apply, journals, confirm timer, rollback; archives from
 `image/tests/make-fixtures` and the golden bundle of `tooling/bundle`) in an OpenWrt
-25.12.6 rootfs container, and checks the version rule of `build-image`. The version is never
+25.12.7 rootfs container, and checks the version rule of `build-image`. The version is never
 found from HEAD's tags: the workflow passes the `img-*` tag as `IMAGE_VERSION`.
 
 Boot test: `image/tests/qemu/run-boot-test` (CI job `boot-test`) builds a malta/le image from
