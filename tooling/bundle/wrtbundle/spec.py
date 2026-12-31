@@ -285,7 +285,8 @@ def network_namespace_errors(spec):
 
 def metric_errors(spec):
     """Main-table default routes: wan (netifd default metric 0 when unset) must win over the
-    modem and over any STA that carries a default route."""
+    modem. A STA that carries a default route is behind wan, unless the spec gives both
+    metrics and the STA's is lower: the client network is preferred, the cable is backup."""
     errs = []
     wan_metric = spec.get("wan", {}).get("metric", 0)
     m = spec.get("modem")
@@ -293,8 +294,11 @@ def metric_errors(spec):
         errs.append("modem.metric: must be above wan.metric (%s) so that wan is preferred in the main table"
                     % ("given" if "metric" in spec.get("wan", {}) else "default 0"))
     for band, i, sta in sta_entries(spec):
-        if sta.get("defaultroute", True) and sta.get("metric", STA_DEFAULT_METRIC) <= wan_metric:
-            errs.append("wifi.%s.sta[%d].metric: must be above wan.metric, or set defaultroute false" % (band, i))
+        metric = sta.get("metric", STA_DEFAULT_METRIC)
+        preferred = "metric" in sta and "metric" in spec.get("wan", {}) and metric < wan_metric
+        if sta.get("defaultroute", True) and metric <= wan_metric and not preferred:
+            errs.append("wifi.%s.sta[%d].metric: must be above wan.metric, below it with both metrics given, "
+                        "or set defaultroute false" % (band, i))
     return errs
 
 
