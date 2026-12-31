@@ -212,6 +212,17 @@ class Files(support.Workdir):
                          ["reverse_ssh", "wrt-dns", "xray-ts", "tailscale", "wrt-ts-exit", "xray", "wrt-priority2", "wrt-capture", "wrt-dns-vpn-endpoint"])
         self.assertEqual(files["etc/wrt-endpoint/target"][0], b"/etc/xray/config.json xray 1081 19090\n")
 
+    def test_tailscale_port(self):
+        files = self.build(mutated(support.golden_spec(), ("tailscale.port", DELETE), ("tailscale.force_derp", False))).files
+        text = files["etc/config/tailscale"][0].decode()
+        self.assertNotIn("option port", text)
+        self.assertIn("option log_stderr '1'\n\toption state_file", text)
+        for changes, msg in ((("tailscale.port", 41641), "tailscale.port: 41641 is the shared default"),
+                             (("tailscale.port", DELETE), "tailscale.port: required with force_derp")):
+            with self.assertRaises(BundleError) as cm:
+                self.build(mutated(support.golden_spec(), ("tailscale.force_derp", True), changes))
+            self.assertIn(msg, str(cm.exception))
+
     def test_nft_snippets_use_the_spec_wan_device(self):
         s = mutated(support.golden_spec(), ("wan.device", "eth9"))
         files = self.build(s).files

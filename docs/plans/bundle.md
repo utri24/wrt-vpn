@@ -128,7 +128,7 @@ JSON (stdlib only; no YAML dependency). Top-level keys, each optional unless mar
   `enabled-services`; the builder rejects a `services` list without it (B6); `socks`: `remote_user`, key and known_hosts files, `local_port`.
 - `hub`: `ipv4`, `tailnet_ipv4`, REALITY `public_key`, `short_id`, `sni`, Vision
   `uuid_file`, ts-nano `uuid_file`, XHTTP enabled.
-- `tailscale`: `port` (e.g. 41651), `auth_key_file`, `exit_node`, `force_derp` (bool),
+- `tailscale`: `port` (e.g. 41651; never 41641; omitted: the image picks one), `auth_key_file`, `exit_node`, `force_derp` (bool),
   `advertise_*`.
 - `paths`: order of tcp/udp/ctl paths for `wrt-priority.json` (else template default).
 - `capture`: `src_exclude_v4` list, `health_mode`.

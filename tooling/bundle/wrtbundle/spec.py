@@ -449,6 +449,11 @@ def check_semantics(spec):
         errs.append("tailscale.auth_key_file: only used with identity fresh")
     if "hub" in spec and ("short_id" in spec["hub"]) == ("short_id_file" in spec["hub"]):
         errs.append("hub: specify exactly one of short_id and short_id_file")
+    ts = spec.get("tailscale", {})
+    if ts.get("port") == 41641:
+        errs.append("tailscale.port: 41641 is the shared default; give another port or omit it")
+    if ts.get("force_derp") and "port" not in ts:
+        errs.append("tailscale.port: required with force_derp (the nft snippet names it)")
     if "tailscale" in spec and "hub" not in spec:
         errs.append("tailscale: needs the hub section (xray-ts forwards to the main Xray)")
     if "tailscale" in spec and "hub" in spec and "ts_nano_uuid_file" not in spec["hub"]:

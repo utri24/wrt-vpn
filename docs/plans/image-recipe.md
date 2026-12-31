@@ -74,7 +74,7 @@ Only what `overlay.list` names is copied: per-router examples
 | `dist/wrt-priority-linux-mipsle` | `/usr/bin/wrt-priority2` | 0755 |
 | `tooling/templates/xray/xray.init` (new: imported, scrubbed, from the fleet's current Xray init) | `/etc/init.d/xray` | 0755 |
 | `tooling/templates/tailscale-control-proxy/{tailscale.init,xray-ts.init,xray-ts.json}` | `/etc/init.d/tailscale`, `/etc/init.d/xray-ts`, `/etc/xray-ts/config.json` | 0755/0755/0644 |
-| `image/files/etc/config/tailscale` (port 41641, `fw_mode` auto; the official binary ships no UCI file) | `/etc/config/tailscale` | 0644 |
+| `image/files/etc/config/tailscale` (no port: the image picks one in 20000-29999 before tailscaled first starts, never 41641; `fw_mode` auto; the official binary ships no UCI file) | `/etc/config/tailscale` | 0644 |
 | `tooling/templates/wrt-priority-v2/wrt-priority2.init` | `/etc/init.d/wrt-priority2` | 0755 |
 | `tooling/templates/tproxy-capture/{wrt-capture.init,wrt-capture,wrt-capture-chains.nft,wrt-capture-sets.nft,load-ru-prefixes}` | `/etc/init.d/wrt-capture`, `/usr/local/sbin/…`, `/etc/…` | 0755/0644 |
 | `tooling/templates/ts-exit/{wrt-ts-exit.init,hotplug-iface-wrt-ts-exit}` | `/etc/init.d/wrt-ts-exit`, `/etc/hotplug.d/iface/95-wrt-ts-exit` | 0755 |

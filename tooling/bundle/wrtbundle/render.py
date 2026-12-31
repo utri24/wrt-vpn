@@ -356,7 +356,8 @@ def render_tailscale(spec):
     prefs += opt("accept_routes", "1" if ts.get("accept_routes") else "0")
     prefs += opt("advertise_exit_node", "1" if ts.get("advertise_exit_node") else "0")
     prefs += "".join(lst("advertise_routes", r) for r in ts.get("advertise_routes", []))
-    return tidy(tpl(("uci", "tailscale"), {"TS_PORT": ts.get("port", 41641), "PREFS": prefs}))
+    port = opt("port", ts["port"]) if "port" in ts else ""  # omitted: the image picks one
+    return tidy(tpl(("uci", "tailscale"), {"TS_PORT": port, "PREFS": prefs}))
 
 
 # --------------------------------------------------------------------- Xray
@@ -615,7 +616,7 @@ def build_members(spec, secrets_dir, carry_over=None):
         if "auth_key_file" in ts and ident == "fresh":
             out.add("etc/tailscale/authkey", sec.read("tailscale.auth_key_file", ts["auth_key_file"], "tskey") + "\n", 0o600)
         if ts.get("force_derp"):
-            out.add("etc/nftables.d/10-tailscale-force-derp.nft", tpl(("nft", "force-derp.nft"), {"PORT": ts.get("port", 41641), "WAN_DEV": wan_egress(spec)}))
+            out.add("etc/nftables.d/10-tailscale-force-derp.nft", tpl(("nft", "force-derp.nft"), {"PORT": ts["port"], "WAN_DEV": wan_egress(spec)}))
         if "exit_node" in ts:
             out.add("etc/crontabs/root", _read("conf", "crontab-ts-exit"), 0o600)
         if "ts_exit" in ts:

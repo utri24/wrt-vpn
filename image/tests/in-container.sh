@@ -236,11 +236,60 @@ echo NeedsLogin > /tmp/ts.state
 PATH=/tmp/fakebin:$PATH tsloop
 ! grep -q '^up' /tmp/ts.calls && ! grep -q '^set' /tmp/ts.calls && ok "tailscale: needs login without a key: nothing run" || fail "tailscale acted without a key"
 echo Running > /tmp/ts.state
-printf 'config settings settings\n\toption port 41641\n' > /etc/config/tailscale
+printf 'config settings settings\n\toption port 41650\n' > /etc/config/tailscale
 PATH=/tmp/fakebin:$PATH tsloop
 ! grep -q '^set' /tmp/ts.calls 2>/dev/null && ok "tailscale: no prefs section (router without bundle prefs): tailscale set is not run, exit node kept" || fail "tailscale set ran without a prefs section: $(tr '\n' '|' < /tmp/ts.calls)"
 unset WRT_TS_LOOP_INTERVAL WRT_TS_LOOP_TRIES
 rm -f /usr/sbin/tailscale /tmp/ts.* /tmp/fakebin/netstat /etc/config/tailscale
+
+# ------------------------------------------------------------ Tailscale UDP port
+tsport() { uci -q get tailscale.settings.port; }
+in_range() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -ge 20000 ] && [ "$1" -le 29999 ]; }
+pick() { sh -c '. /usr/lib/wrt-vpn/invariants.sh; wrt_vpn_tailscale_port' >/dev/null 2>&1; }
+TSF=/etc/wrt-vpn/tailscale-port
+tsconf() { rm -f "$TSF"; printf 'config settings settings\n%b' "$1" > /etc/config/tailscale; }
+expect "image tailscale config ships no port" sh -c '! grep -q "option port" /files/etc/config/tailscale'
+for c in '' "\toption port ''\n" "\toption port '41641'\n" "\toption port 'x'\n"; do
+	tsconf "$c"; pick
+	in_range "$(tsport)" && [ "$(cat "$TSF")" = "$(tsport)" ] && ok "tailscale port: picked for [$c]" || fail "no port picked for [$c]: $(tsport)"
+done
+p=$(tsport); cp /etc/config/tailscale /tmp/ts.conf; pick
+[ "$(tsport)" = "$p" ] && cmp -s /etc/config/tailscale /tmp/ts.conf && ok "tailscale port: second run changes nothing" || fail "port changed on the second run"
+printf 'config settings settings\n' > /etc/config/tailscale; pick
+[ "$(tsport)" = "$p" ] && ok "tailscale port: a replaced config without a port gets the same port again" || fail "port not remembered: $(tsport) != $p"
+tsconf "\toption port '41651'\n"; pick
+[ "$(tsport)" = 41651 ] && [ ! -e "$TSF" ] && ok "tailscale port: a configured port is kept" || fail "configured port changed: $(tsport)"
+# 20000 (0x4E20) is bound: it is skipped
+mkdir -p /tmp/tsnet
+tsconf ''
+sh -c '. /usr/lib/wrt-vpn/invariants.sh
+	cat() { case "$1" in /proc/net/udp) printf "  sl  local_address rem_address\n   1: 00000000:4E20 00000000:0000 07\n" ;; *) command cat "$@" ;; esac; }
+	_ts_port_random() { if [ -e /tmp/tsnet/n ]; then echo 20001; else : > /tmp/tsnet/n; echo 20000; fi; }
+	wrt_vpn_tailscale_port' >/dev/null 2>&1
+[ "$(tsport)" = 20001 ] && ok "tailscale port: a bound port is skipped" || fail "bound port not skipped: $(tsport)"
+tsconf ''; rm -f /etc/config/tailscale
+pick
+in_range "$(tsport)" && ok "tailscale port: a missing config file is created" || fail "no config created"
+# the init never starts tailscaled on 41641 and asks for a port first
+tsconf "\toption port '41641'\n"
+cp /usr/lib/wrt-vpn/invariants.sh /tmp/invariants.keep
+printf '#!/bin/sh\nexit 0\n' > /usr/sbin/tailscaled; chmod 755 /usr/sbin/tailscaled
+tsinit() {
+	sh -c '. /lib/functions.sh
+		config_load() { :; }
+		config_get() { case "$3" in port) eval "$1=\$(uci -q get tailscale.settings.port)" ;; *) eval "$1=\$4" ;; esac; }
+		config_get_bool() { eval "$1=\$4"; }
+		procd_open_instance() { :; }; procd_close_instance() { :; }; procd_set_param() { :; }
+		procd_append_param() { echo "$*"; }
+		. /templates/tailscale-control-proxy/tailscale.init; start_service' 2>/dev/null
+}
+out=$(tsinit)
+p=$(tsport)
+in_range "$p" && echo "$out" | grep -qx "command --port $p" && ok "tailscale init: 41641 is replaced before tailscaled starts" || fail "init port handling: $p / $out"
+rm -f /usr/lib/wrt-vpn/invariants.sh; tsconf ''
+out=$(tsinit) && fail "init started without a port" || { echo "$out" | grep -q -- --port && fail "init passed a port: $out" || ok "tailscale init: without a usable port it does not start"; }
+cp /tmp/invariants.keep /usr/lib/wrt-vpn/invariants.sh
+rm -rf /usr/sbin/tailscaled /tmp/tsnet /tmp/ts.conf /tmp/invariants.keep "$TSF" /etc/config/tailscale
 
 # ---------------------------------------------------------- ts-exit health recovery
 mkdir -p /tmp/ts-health-bin /var/run
