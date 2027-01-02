@@ -3,7 +3,8 @@
 # script on the first boot of each new image, also after a sysupgrade that restored
 # configuration, so each part guards exactly what it changes.
 #   A. image invariants (idempotent, also on an upgraded router)
-#   B. setup Wi-Fi, only while the wireless config is OpenWrt's generated default
+#   B. one line of mwan3
+#   C. setup Wi-Fi, only while the wireless config is OpenWrt's generated default
 # Service enablement is not here: see /etc/init.d/wrt-vpn-services.
 
 . /lib/functions.sh
@@ -16,7 +17,18 @@ _log() { logger -t wrt-vpn-defaults "$*"; }
 
 wrt_vpn_invariants
 
-# ------------------------------------------------------------ B: setup Wi-Fi
+# ------------------------------------------------------------------- B: mwan3
+
+# mwan3 takes the second word of every route in every table as a directly connected
+# network. For a `throw` route that is its prefix: such destinations would then never
+# move to another uplink. Skip them. check-image asserts that the line is still there.
+MWAN3_SH=/lib/mwan3/mwan3.sh
+if grep -qF "route list table 0 | awk '{print \$2}'" "$MWAN3_SH" 2>/dev/null; then
+	sed -i "s/route list table 0 | awk '{print \$2}'/route list table 0 | awk '\$1 != \"throw\" {print \$2}'/" "$MWAN3_SH" &&
+		_log "mwan3: throw routes are not connected networks"
+fi
+
+# ------------------------------------------------------------ C: setup Wi-Fi
 
 # The wireless config counts as "not configured" only when it equals, option by
 # option and value by value, what OpenWrt generates for this board. The generator

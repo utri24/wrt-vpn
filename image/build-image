@@ -152,7 +152,7 @@ resolve_source() { # <source> -> path
 
 stage="$work/files"
 rm -rf "$stage"; mkdir -p "$stage"
-disabled="mwan3 https-dns-proxy"
+disabled="mwan3 https-dns-proxy babeld"
 rows=0
 while read -r mode dest src extra; do
 	case "$mode" in ''|'#'*) continue ;; esac
@@ -209,6 +209,8 @@ if [ "$target" = malta ]; then
 	packages="$packages -kmod-mac80211-hwsim"
 fi
 [ -n "$packages" ] || die "packages/base.txt is empty"
+# dnsmasq is a default package of every target and conflicts with dnsmasq-full
+packages="$packages -dnsmasq"
 
 # ------------------------------------------------------------ ImageBuilder
 ib_dir="$work/imagebuilder"

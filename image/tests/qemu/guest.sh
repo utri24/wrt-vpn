@@ -53,6 +53,7 @@ common_bare() {
 	done
 	[ -z "$bad" ] && ok "no image service has a startup link" || fail "image services:$bad"
 	[ ! -e "$W/enabled-services" ] && ok "no enabled-services file on the bare image" || fail "enabled-services present"
+	[ -x /usr/sbin/babeld ] && ! /etc/init.d/babeld enabled && [ -z "$(link_of babeld)" ] && ! pidof babeld >/dev/null && ok "babeld is installed, has no startup link and is not running" || fail "babeld missing, enabled or running"
 	no_vpn_running > /tmp/novpn.out 2>&1 && ok "no VPN, relay or Tailscale process is running" || fail "VPN process running: $(cat /tmp/novpn.out)"
 	[ -n "$(link_of wrt-vpn-early)" ] && [ -n "$(link_of wrt-vpn-services)" ] && ok "wrt-vpn-early and wrt-vpn-services have their startup links" || fail "startup links missing: $(ls /etc/rc.d | grep wrt-vpn | tr '\n' ' ')"
 	[ "$(link_of wrt-vpn-early)" = S15wrt-vpn-early ] && [ "$(link_of wrt-vpn-services)" = S99wrt-vpn-services ] && ok "wrt-vpn-early is S15, wrt-vpn-services S99" || fail "unexpected start orders"
@@ -73,6 +74,8 @@ phase_bare() {
 	logread 2>/dev/null | grep -q 'setup Wi-Fi applied' && fail "setup Wi-Fi was applied without radios" || ok "setup Wi-Fi not applied (skipped without radios)"
 	logread 2>/dev/null | grep -E 'wrt-vpn-(defaults|early|services)' | grep -iE 'error|fail' >/tmp/err.out && fail "image scripts logged errors: $(head -n 3 /tmp/err.out | tr '\n' '|')" || ok "image scripts logged no errors"
 	[ -f /usr/lib/wrt-vpn/build-info ] && ok "build-info present: $(tr '\n' ' ' < /usr/lib/wrt-vpn/build-info | cut -c1-60)" || fail "no build-info"
+	dnsmasq --version 2>/dev/null | grep -qE "(^| )nftset( |$)" && pidof dnsmasq >/dev/null && ok "dnsmasq runs and has nftset support" || fail "dnsmasq not running or without nftset"
+	grep -qF '$1 != "throw" {print $2}' /lib/mwan3/mwan3.sh && sh -n /lib/mwan3/mwan3.sh && ok "mwan3 skips throw routes" || fail "mwan3 takes throw routes for connected networks"
 	# the pinned binaries run on a real kernel (softfloat mipsle)
 	"/usr/bin/xray" version 2>&1 | head -n 1 | grep -q Xray && ok "xray runs on the guest kernel" || fail "xray does not run"
 	/usr/sbin/tailscaled --version 2>&1 | head -n 1 | grep -qE '^[0-9]' && ok "tailscaled runs on the guest kernel" || fail "tailscaled does not run"

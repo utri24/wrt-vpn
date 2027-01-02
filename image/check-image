@@ -113,8 +113,9 @@ list_pkgs "$here/packages/base.txt" > "$work/base.sorted"
 awk -F'\t' '!/^#/ && NF {print $1}' "$here/packages/removed.txt" | LC_ALL=C sort -u > "$work/removed.sorted"
 unaccounted=$(list_pkgs "$here/packages/baseline-lab2.txt" | LC_ALL=C comm -23 - <(LC_ALL=C sort -u "$work/base.sorted" "$work/removed.sorted"))
 [ -z "$unaccounted" ] && ok "every lab2 baseline package is in base.txt or removed.txt" || fail "baseline packages in neither base.txt nor removed.txt: $(echo $unaccounted)"
-# nothing listed as removed may be installed
-reinstalled=$(LC_ALL=C comm -12 "$work/removed.sorted" "$work/installed-names.txt")
+# nothing listed as removed may be installed: real packages only, as a replacement may
+# provide the old name (dnsmasq-full provides dnsmasq)
+reinstalled=$(LC_ALL=C comm -12 "$work/removed.sorted" <(sed 's/=.*//' "$work/installed.txt" | LC_ALL=C sort -u))
 [ -z "$reinstalled" ] && ok "no removed.txt package is installed" || fail "removed.txt packages installed: $(echo $reinstalled)"
 
 # ------------------------------------------ 3. no startup links of ours
@@ -127,7 +128,7 @@ for l in "$root"/etc/rc.d/[SK][0-9]*; do
 	b=${l##*/}; name=$(printf '%s' "${b#?}" | sed 's/^[0-9]*//')
 	if [ "$name" = wrt-vpn-services ]; then [ "${b:0:1}" = S ] && sawowner=1; continue; fi
 	if [ "$name" = wrt-vpn-early ]; then [ "${b:0:1}" = S ] && sawearly=1; continue; fi
-	for ours in xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns qmi-bearer-reset qmi-lte-watchdog mwan3 https-dns-proxy $init_dests; do
+	for ours in xray xray-ts tailscale wrt-priority2 wrt-capture wrt-ts-exit reverse_ssh utri-socks wrt-dns-vpn-endpoint wrt-dns qmi-bearer-reset qmi-lte-watchdog mwan3 https-dns-proxy babeld $init_dests; do
 		[ "$name" = "$ours" ] && badlinks="$badlinks $b"
 	done
 done
@@ -140,6 +141,13 @@ if [ "$(grep -c 'uci\.cursor()' "$root/lib/wifi/mac80211.uc" 2>/dev/null)" = 1 ]
 	ok "wifi generator has the one uci.cursor() call the defaults script rewrites"
 else
 	fail "/lib/wifi/mac80211.uc changed shape: the setup Wi-Fi guard cannot regenerate defaults"
+fi
+
+# the defaults script changes this one line of mwan3 at the first boot
+if [ "$(grep -cF "route list table 0 | awk '{print \$2}'" "$root/lib/mwan3/mwan3.sh" 2>/dev/null)" = 1 ]; then
+	ok "mwan3 has the one line the defaults script changes"
+else
+	fail "/lib/mwan3/mwan3.sh changed shape: throw routes would count as connected networks"
 fi
 
 # ---------------------------------------------------- 4. secrets scan
