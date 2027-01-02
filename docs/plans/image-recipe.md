@@ -155,6 +155,9 @@ Start from lab2's 25.12.2 `/etc/apk/world` (issue #2 comment, committed as
 
 - WireGuard path ([wg-path.md](wg-path.md)): `kmod-wireguard wireguard-tools`.
 
+`dnsmasq-full` replaces `dnsmasq` (same version and configuration, plus `nftset=`), and
+`babeld` is installed with its stock service off; nothing in the image uses them yet.
+
 `removed.txt` lists every package of the lab2 list that is not in the image, with a
 reason; `check-image` fails if a lab2 package is in neither file.
 
@@ -207,7 +210,7 @@ image starts no VPN, relay or Tailscale service (IM6).
 
 zram is a package service and enabled by its package. mwan3 is installed but its
 startup link is suppressed at build time
-(`make image DISABLED_SERVICES="mwan3 https-dns-proxy"`; the stock https-dns-proxy
+(`make image DISABLED_SERVICES="mwan3 https-dns-proxy babeld"`; the stock https-dns-proxy
 service rewrites dnsmasq's upstreams when it starts, and the fleet DNS design uses only
 its executable).
 The build also writes `/usr/lib/wrt-vpn/build-info` (image version, git commit,
@@ -249,7 +252,7 @@ outside the kept `/etc/wrt-vpn/`.
    `S*`/`K*` link to `xray`, `xray-ts`, `tailscale`, `wrt-priority2`, `wrt-capture`,
    `wrt-ts-exit`, `reverse_ssh`, `utri-socks`, `wrt-dns-vpn-endpoint`, `wrt-dns`, `qmi-bearer-reset`, `qmi-lte-watchdog`, `mwan3`,
    `https-dns-proxy` (ImageBuilder creates links for package services at build time;
-   ours are overlay files, the two packages are in `DISABLED_SERVICES`). The only link of
+   ours are overlay files, the package services are in `DISABLED_SERVICES`). The only link of
    ours is `wrt-vpn-services`.
 4. Secrets scan of the unpacked rootfs: no private keys, no UUIDs, no Tailscale auth keys; the
    only password-like value allowed is the setup Wi-Fi key. Infrastructure denylist:

@@ -11,7 +11,8 @@ cgi-io
 coreutils-timeout
 curl
 diffutils
-dnsmasq
+# nftset= support; replaces dnsmasq (see removed.txt)
+dnsmasq-full
 dropbear
 firewall4
 fstools
@@ -41,6 +42,9 @@ kmod-tun
 # WireGuard path of the controller (docs/plans/wg-path.md)
 kmod-wireguard
 wireguard-tools
+# Routing daemon, installed but off: for a later feature. Its stock service is never
+# used and has no startup link (DISABLED_SERVICES in build-image)
+babeld
 kmod-usb-ledtrig-usbport
 kmod-usb-net-qmi-wwan
 kmod-usb-serial-option
