@@ -113,8 +113,9 @@ list_pkgs "$here/packages/base.txt" > "$work/base.sorted"
 awk -F'\t' '!/^#/ && NF {print $1}' "$here/packages/removed.txt" | LC_ALL=C sort -u > "$work/removed.sorted"
 unaccounted=$(list_pkgs "$here/packages/baseline-lab2.txt" | LC_ALL=C comm -23 - <(LC_ALL=C sort -u "$work/base.sorted" "$work/removed.sorted"))
 [ -z "$unaccounted" ] && ok "every lab2 baseline package is in base.txt or removed.txt" || fail "baseline packages in neither base.txt nor removed.txt: $(echo $unaccounted)"
-# nothing listed as removed may be installed
-reinstalled=$(LC_ALL=C comm -12 "$work/removed.sorted" "$work/installed-names.txt")
+# nothing listed as removed may be installed: real packages only, as a replacement may
+# provide the old name (dnsmasq-full provides dnsmasq)
+reinstalled=$(LC_ALL=C comm -12 "$work/removed.sorted" <(sed 's/=.*//' "$work/installed.txt" | LC_ALL=C sort -u))
 [ -z "$reinstalled" ] && ok "no removed.txt package is installed" || fail "removed.txt packages installed: $(echo $reinstalled)"
 
 # ------------------------------------------ 3. no startup links of ours
