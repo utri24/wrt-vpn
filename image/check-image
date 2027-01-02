@@ -143,6 +143,13 @@ else
 	fail "/lib/wifi/mac80211.uc changed shape: the setup Wi-Fi guard cannot regenerate defaults"
 fi
 
+# the defaults script changes this one line of mwan3 at the first boot
+if [ "$(grep -cF "route list table 0 | awk '{print \$2}'" "$root/lib/mwan3/mwan3.sh" 2>/dev/null)" = 1 ]; then
+	ok "mwan3 has the one line the defaults script changes"
+else
+	fail "/lib/mwan3/mwan3.sh changed shape: throw routes would count as connected networks"
+fi
+
 # ---------------------------------------------------- 4. secrets scan
 scan_hits() { # <label> <regex> : text files of the rootfs only (binaries carry such strings as constants)
 	local hits

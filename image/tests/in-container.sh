@@ -56,6 +56,15 @@ gen_wifi() { : > /etc/config/wireless; ucode /lib/wifi/mac80211.uc | uci -q batc
 run_defaults() { sh "$DEFAULTS" >/dev/null 2>&1; }
 wl() { uci -q get "wireless.$1"; }
 
+# ---------------------------------------------------------------- mwan3 line
+mkdir -p /lib/mwan3
+printf '\t\t$IP4 route | awk '\''{print $1}'\''\n\t\t$IP4 route list table 0 | awk '\''{print $2}'\''\n' > /lib/mwan3/mwan3.sh
+run_defaults; cp /lib/mwan3/mwan3.sh /tmp/mwan3.once; run_defaults
+collect() { printf '%s\n' "throw 198.51.100.0/24 proto 198" "local 192.0.2.1 dev lo" "broadcast 192.0.2.255 dev lo" | sh -c "$(sed -n 's/.*table 0 | //p' /lib/mwan3/mwan3.sh)" | tr '\n' ' '; }
+[ "$(collect)" = "192.0.2.1 192.0.2.255 " ] && ok "mwan3: throw routes are skipped, other routes are kept" || fail "mwan3 line: '$(collect)'"
+cmp -s /lib/mwan3/mwan3.sh /tmp/mwan3.once && ok "mwan3: a second run changes nothing" || fail "mwan3 line changed twice"
+rm -rf /lib/mwan3 /tmp/mwan3.once
+
 # ---------------------------------------------------------------- Wi-Fi guard
 gen_wifi
 run_defaults

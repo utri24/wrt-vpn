@@ -75,6 +75,7 @@ phase_bare() {
 	logread 2>/dev/null | grep -E 'wrt-vpn-(defaults|early|services)' | grep -iE 'error|fail' >/tmp/err.out && fail "image scripts logged errors: $(head -n 3 /tmp/err.out | tr '\n' '|')" || ok "image scripts logged no errors"
 	[ -f /usr/lib/wrt-vpn/build-info ] && ok "build-info present: $(tr '\n' ' ' < /usr/lib/wrt-vpn/build-info | cut -c1-60)" || fail "no build-info"
 	dnsmasq --version 2>/dev/null | grep -qE "(^| )nftset( |$)" && pidof dnsmasq >/dev/null && ok "dnsmasq runs and has nftset support" || fail "dnsmasq not running or without nftset"
+	grep -qF '$1 != "throw" {print $2}' /lib/mwan3/mwan3.sh && sh -n /lib/mwan3/mwan3.sh && ok "mwan3 skips throw routes" || fail "mwan3 takes throw routes for connected networks"
 	# the pinned binaries run on a real kernel (softfloat mipsle)
 	"/usr/bin/xray" version 2>&1 | head -n 1 | grep -q Xray && ok "xray runs on the guest kernel" || fail "xray does not run"
 	/usr/sbin/tailscaled --version 2>&1 | head -n 1 | grep -qE '^[0-9]' && ok "tailscaled runs on the guest kernel" || fail "tailscaled does not run"
